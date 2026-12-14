@@ -1,0 +1,117 @@
+{
+  "schema": "praxis-console-source-module-v1",
+  "module_key": "praxis-llm-gateway",
+  "owner_service": "praxis-llm-gateway",
+  "version": "0.2.0",
+  "shell_contract_version": "praxis-console-shell-v1",
+  "frontend_entry": "/praxis/modules/praxis-llm-gateway/0.2.0/praxis-llm-gateway-module.v0.2.0.js",
+  "content_digest_sha256": "1b1b7b030addfb695b4fc3506d1c5dae351daed56d8afaf14ab7adf914b9e00a",
+  "integrity": "sha256-Gxt7Awrd+2lbT8NQbRxdrjUdrtVtivrxSret+RS54Ao=",
+  "routes": [
+    {
+      "path": "/models/catalog",
+      "export": "mountPraxisModelCatalogModule",
+      "required_capabilities": [
+        "model.catalog.read"
+      ]
+    },
+    {
+      "path": "/models/connections",
+      "export": "mountPraxisModelConnectionsModule",
+      "required_capabilities": [
+        "model.connection.manage"
+      ]
+    },
+    {
+      "path": "/models/pricing",
+      "export": "mountPraxisModelPricingModule",
+      "required_capabilities": [
+        "model.pricing.manage"
+      ]
+    },
+    {
+      "path": "/models/routes",
+      "export": "mountPraxisModelRoutesModule",
+      "required_capabilities": [
+        "model.route.manage"
+      ]
+    }
+  ],
+  "navigation": [
+    {
+      "group": "resources",
+      "key": "model-catalog",
+      "route": "/models/catalog",
+      "icon": "bot",
+      "labels": {
+        "en-US": "Models",
+        "zh-CN": "模型",
+        "ja-JP": "モデル"
+      },
+      "required_capabilities": [
+        "model.catalog.read"
+      ]
+    },
+    {
+      "group": "resources",
+      "key": "model-connections",
+      "route": "/models/connections",
+      "icon": "bot",
+      "labels": {
+        "en-US": "Connections",
+        "zh-CN": "连接",
+        "ja-JP": "接続"
+      },
+      "required_capabilities": [
+        "model.connection.manage"
+      ]
+    },
+    {
+      "group": "resources",
+      "key": "model-pricing",
+      "route": "/models/pricing",
+      "icon": "bot",
+      "labels": {
+        "en-US": "Pricing",
+        "zh-CN": "定价",
+        "ja-JP": "料金"
+      },
+      "required_capabilities": [
+        "model.pricing.manage"
+      ]
+    },
+    {
+      "group": "resources",
+      "key": "model-routes",
+      "route": "/models/routes",
+      "icon": "bot",
+      "labels": {
+        "en-US": "Routes",
+        "zh-CN": "路由",
+        "ja-JP": "ルート"
+      },
+      "required_capabilities": [
+        "model.route.manage"
+      ]
+    }
+  ],
+  "api_bindings": [
+    {
+      "audience": "praxis-llm-gateway",
+      "path_prefixes": [
+        "/api/model-management/v1/"
+      ],
+      "methods": [
+        "GET",
+        "POST"
+      ],
+      "browser_session_path": "/api/model/v1/auth"
+    }
+  ],
+  "locales": [
+    "en-US",
+    "zh-CN",
+    "ja-JP"
+  ],
+  "minimum_console_version": "0.1.0"
+}

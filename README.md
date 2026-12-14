@@ -8,12 +8,17 @@
 
 - `GET /live`
 - `GET /ready`
+- `GET /metrics`
+- `GET /internal/monitoring/v2/descriptor`
+- `GET /internal/monitoring/v2/snapshot`
 - `/api/model-management/v1/connections` 的查询、发布与精确 Revision 撤销
 - `/api/model-management/v1/pricing-revisions` 的查询、发布与停用
 - `/api/model-management/v1/routes` 的查询、发布与带 Expected Revision 的禁用
 - `/api/llm/routes/{routeKey}/v1/{responses|chat/completions|messages}` 的 Runtime DPoP 模型数据面
 
-管理面启动时必须通过发布版 `domainry-identity-sdk` 打开全局 `praxis-llm-gateway` Application Binding，完成 Discovery/Issuer/Audience 合同校验，并向 Identity 对账 `model.connection.manage`、`model.pricing.manage`、`model.route.manage` 三项权限定义；10 条 Human 管理路由还必须通过正式 `github.com/domainry/praxis-protocol/go/v9 v9.3.0` 的 `managementhttp` 注册表完整绑定。缺少 Identity Endpoint、Issuer、精确 Audience、服务凭据、允许的管理 Origin 或任一 Endpoint Policy 都拒绝启动。模型数据面还必须加载 Runtime/Service Identity Trust Bundle、Gateway Workload 私钥文件、Guard/Secret/Usage 精确 Endpoint、Canonical Public Origin 和唯一 Settlement Worker ID，任何一项缺失都拒绝启动。依赖静态 Caller Token、接受请求自报 `tenant_id` 的旧模型目录、策略、路由 Handler、SQLite Store、通用 Service 和旧 SDK 已从源码物理删除，不存在兼容入口。
+管理面启动时必须通过发布版 `domainry-identity-sdk` 打开全局 `praxis-llm-gateway` Application Binding，完成 Discovery/Issuer/Audience 合同校验，并向 Identity 对账 `model.catalog.read`、`model.connection.manage`、`model.pricing.manage`、`model.route.manage` 四项权限定义；10 条 Human 管理路由还必须通过正式 `github.com/domainry/praxis-protocol/go/v9 v9.3.0` 的 `managementhttp` 注册表完整绑定。缺少 Identity Endpoint、Issuer、精确 Audience、独享 Browser Application Credential、允许的管理 Origin 或任一 Endpoint Policy 都拒绝启动。模型数据面还必须加载 Runtime/Service Identity Trust Bundle、Gateway Workload 私钥文件、Guard/Secret/Usage 精确 Endpoint、Canonical Public Origin 和唯一 Settlement Worker ID，任何一项缺失都拒绝启动。依赖静态 Caller Token、接受请求自报 `tenant_id` 的旧模型目录、策略、路由 Handler、SQLite Store、通用 Service 和旧 SDK 已从源码物理删除，不存在兼容入口。
+
+`frontend/` 是 Model Source Owner 前端。它发布目录、连接、定价和路由四个 capability-gated 工作区；Console 只加载签名模块并提供当前用户的精确 Audience Fetch Broker。前端连接表单只接受 Secret/Grant ID，不接受或回显 Provider API Key、LLM Token 或 Service Credential。模块、浏览器身份回调和管理 API 与数据面共用唯一 `31940` Listener；生产统一 Edge 只把 `/praxis/modules/praxis-llm-gateway/*`、`/api/model-management/v1/*` 和 `/api/model/v1/auth/*` 同源转发到该服务。
 
 ## 目标调用链
 
@@ -61,8 +66,10 @@ Runtime Principal + Asserted Workspace + Exact Route Revision
 - Settlement Outbox 使用 Worker Lease、过期重领、精确 Worker 确认和稳定错误分类；投递核心把 Attempt+Completion 映射为完整 Usage Evidence，支持成功确认、指数退避重试和不可重试死信。重试表只保存稳定错误分类，不保存 Usage 原始错误、响应正文或 Credential。
 - Settlement Worker Runner 已进入同一 Binary，使用部署注入的唯一 Worker ID、租约、满批连续排空、空闲轮询、Dispatch/数据库临时失败有界退避和 Context 停机收敛；Runner 只记录固定低敏失败消息，不把 Usage/Identity 原始错误、Bearer Token 或响应正文写入日志。
 - 三类协议均支持有界 SSE 转发：Transport 按完整事件同步写入调用方 Sink，不建立无界队列；Sink 阻塞会自然向 Provider 施加背压，调用方取消会取消上游请求。只有 OpenAI Responses `response.completed`、Chat `[DONE]` 或 Anthropic `message_stop` 才确认 `stream_completed`；缺终止事件、超限事件、读写中断分别收敛为稳定流中断 Evidence。Chat 流必须请求 `stream_options.include_usage=true`；Responses 从 `response.completed.response.usage`、Anthropic 从 `message_start/message_delta` 获取 Usage。Provider SSE Error 原文不会转发、记录或进入错误结果。
-- Binary 已使用统一 Host Database、Checksum/Dirty Migration Ledger 和单一数据库句柄；开发 SQLite，连接合同支持 PostgreSQL、MySQL 和 TiDB。
+- Binary 已使用统一 Host Database、Checksum/Dirty Migration Ledger 和单一数据库句柄；服务只通过 PostgreSQL 启动。
 - 新 Handler 使用 `Invoke` 与 `DispatchSettlements` 两个函数式用例及动作级 Typed Port；静态架构门禁禁止 Handler 导入 HTTP、SQL、ORM、Runtime Binding 或恢复通用 Service/Manager/Repository 对象图。
+- Monitoring 把租户诊断与安装级抓取拆成两条不可交叉的身份链：Descriptor/Snapshot 只接受已验签的 `service:praxis-monitoring`、固定 `praxis-llm-gateway` Audience 和唯一 `monitoring.snapshot/read` Grant，并只读取 Principal Tenant 的 SQL 与依赖桶；`/metrics` 只接受 `service:praxis-prometheus-scraper` 和唯一 `monitoring.metrics/read` Grant，并读取跨 Tenant 求和但不携带 Tenant/User/Provider/Model/Route 标识的安装级聚合。主 Monitoring 不能抓 Metrics，Scraper 不能读取 Descriptor/Snapshot。入口拒绝 Query/Body、Cookie/Origin/Forwarded、调用方自报 Tenant/User/Principal、DPoP、Idempotency 和歧义 Bearer，且不开放 CORS。
+- Typed Snapshot 和 OpenMetrics 都发布 Route 并发/分钟速率、Settlement Outbox、Provider Attempt、模型调用与结算 SLO，以及 Provider/Usage/Secret 依赖；前者严格限定单个 Tenant，后者只发布整个安装的无标识总量。所有五分钟 SQL 查询同时带观察窗口下界和 `observed_at` 上界，避免未来时间事实进入结果。Usage/Secret 进程内观察按域分隔 Tenant 摘要存入最多 256 个独立桶、每 Tenant 最多 2048 条，安装级输出只在读取时求和，防止单个高流量 Tenant 挤掉其他 Tenant 的事实。当前源码没有全局 Limiter、Provider 级 Limiter 或 Circuit Breaker，因此这三项明确为 `not_configured`，不会把 Route Limit 相加后冒充全局/Provider 隔离。Provider、Prompt、Response、Model、Endpoint、Credential、Secret/Tenant/User/Request/Route 标识和原始错误均不进入 Observation 或 OpenMetrics Label；已配置但五分钟内没有真实调用的依赖保持 `unknown`，Owner 不会显示健康。
 
 ## 尚未完成
 

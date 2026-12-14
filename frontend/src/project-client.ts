@@ -1,0 +1,420 @@
+import { modelAudience, type PraxisModelHost } from "./contracts";
+
+export type ConnectionStatus = "active" | "revoked";
+export type PricingStatus = "published" | "retired";
+export type RouteStatus = "published" | "disabled";
+export type ModelProtocol = "openai_responses" | "openai_chat" | "anthropic_messages";
+export type AuthScheme = "bearer" | "x_api_key" | "custom_header";
+
+export interface CatalogRoute {
+  routeKey: string;
+  routeRevision: string;
+  protocol: ModelProtocol;
+  model: string;
+  maxOutputTokens: number;
+}
+
+export interface ProviderConnection {
+  connectionKey: string;
+  connectionRevision: string;
+  provider: string;
+  upstream: string;
+  credentialSecretId: string;
+  credentialGrantId: string;
+  credentialPurpose: "native_model_provider";
+  authScheme: AuthScheme;
+  authHeaderName?: string;
+  status: ConnectionStatus;
+  revision: number;
+}
+
+export interface PricingRevision {
+  pricingRevision: string;
+  currency: "USD" | "CNY";
+  inputProviderMicrosPerMillion: number;
+  outputProviderMicrosPerMillion: number;
+  cacheReadProviderMicrosPerMillion: number;
+  cacheWriteProviderMicrosPerMillion: number;
+  inputCreditUnitsPerMillion: number;
+  outputCreditUnitsPerMillion: number;
+  cacheReadCreditUnitsPerMillion: number;
+  cacheWriteCreditUnitsPerMillion: number;
+  status: PricingStatus;
+  revision: number;
+}
+
+export interface ModelRoute {
+  routeKey: string;
+  routeRevision: string;
+  connectionKey: string;
+  connectionRevision: string;
+  pricingRevision: string;
+  protocol: ModelProtocol;
+  upstreamModel: string;
+  maxRequestBytes: number;
+  maxOutputTokens: number;
+  maxRequestsPerMinute: number;
+  maxConcurrentInvocations: number;
+  maxInvocationDurationMillis: number;
+  status: RouteStatus;
+  revision: number;
+}
+
+export interface CursorPage<T> { items: T[]; nextCursor?: string }
+
+export type PublishConnectionInput = Omit<ProviderConnection, "status" | "revision">;
+export type PublishPricingInput = Omit<PricingRevision, "status" | "revision">;
+export type PublishRouteInput = Omit<ModelRoute, "status" | "revision"> & { expectedRevision: number };
+
+export class ApiFailure extends Error {
+  constructor(readonly status: number, readonly code: string) {
+    super(code);
+    this.name = "ApiFailure";
+  }
+}
+
+const basePath = "/api/model-management/v1";
+const identifier = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,190}$/;
+const pricingIdentifier = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}$/;
+const cursorPattern = /^[A-Za-z0-9_-]{1,1024}$/;
+const headerNamePattern = /^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,191}$/;
+const forbiddenAuthenticationHeaders = new Set([
+  "authorization", "x-api-key", "x-goog-api-key", "host", "cookie", "set-cookie", "connection",
+  "proxy-authorization", "proxy-authenticate", "transfer-encoding", "upgrade", "forwarded",
+  "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto",
+]);
+const protocols = new Set<ModelProtocol>(["openai_responses", "openai_chat", "anthropic_messages"]);
+const authSchemes = new Set<AuthScheme>(["bearer", "x_api_key", "custom_header"]);
+
+export function listCatalog(host: PraxisModelHost, cursor?: string, signal?: AbortSignal): Promise<CursorPage<CatalogRoute>> {
+  return list(host, `${basePath}/catalog`, cursor, parseCatalogRoute, signal);
+}
+
+export function listConnections(host: PraxisModelHost, cursor?: string, signal?: AbortSignal): Promise<CursorPage<ProviderConnection>> {
+  return list(host, `${basePath}/connections`, cursor, parseConnection, signal);
+}
+
+export function listPricing(host: PraxisModelHost, cursor?: string, signal?: AbortSignal): Promise<CursorPage<PricingRevision>> {
+  return list(host, `${basePath}/pricing-revisions`, cursor, parsePricing, signal);
+}
+
+export function listRoutes(host: PraxisModelHost, cursor?: string, signal?: AbortSignal): Promise<CursorPage<ModelRoute>> {
+  return list(host, `${basePath}/routes`, cursor, parseRoute, signal);
+}
+
+export async function publishConnection(host: PraxisModelHost, input: PublishConnectionInput, signal?: AbortSignal): Promise<ProviderConnection> {
+  const value = await mutation(host, `${basePath}/connections`, {
+    connection_key: input.connectionKey,
+    connection_revision: input.connectionRevision,
+    provider: input.provider,
+    upstream: input.upstream,
+    credential_secret_id: input.credentialSecretId,
+    credential_grant_id: input.credentialGrantId,
+    credential_purpose: input.credentialPurpose,
+    auth_scheme: input.authScheme,
+    ...(input.authHeaderName ? { auth_header_name: input.authHeaderName } : {}),
+  }, undefined, signal);
+  const connection = parseConnection(value.body);
+  if (connection.revision !== value.revision) invalidResponse();
+  return connection;
+}
+
+export async function revokeConnection(host: PraxisModelHost, value: ProviderConnection, signal?: AbortSignal): Promise<void> {
+  assertIdentifier(value.connectionKey);
+  assertIdentifier(value.connectionRevision);
+  const result = await mutation(
+    host,
+    `${basePath}/connections/${encodeURIComponent(value.connectionKey)}/revisions/${encodeURIComponent(value.connectionRevision)}/revoke`,
+    undefined,
+    value.revision,
+    signal,
+  );
+  parseMutationStatus(result, "revoked");
+}
+
+export async function publishPricing(host: PraxisModelHost, input: PublishPricingInput, signal?: AbortSignal): Promise<PricingRevision> {
+  const value = await mutation(host, `${basePath}/pricing-revisions`, pricingWire(input), undefined, signal);
+  const pricing = parsePricing(value.body);
+  if (pricing.revision !== value.revision) invalidResponse();
+  return pricing;
+}
+
+export async function retirePricing(host: PraxisModelHost, value: PricingRevision, signal?: AbortSignal): Promise<void> {
+  assertPricingIdentifier(value.pricingRevision);
+  const result = await mutation(host, `${basePath}/pricing-revisions/${encodeURIComponent(value.pricingRevision)}/retire`, undefined, value.revision, signal);
+  parseMutationStatus(result, "retired");
+}
+
+export async function publishRoute(host: PraxisModelHost, input: PublishRouteInput, signal?: AbortSignal): Promise<ModelRoute> {
+  const result = await mutation(host, `${basePath}/routes`, {
+    route_key: input.routeKey,
+    route_revision: input.routeRevision,
+    connection_key: input.connectionKey,
+    connection_revision: input.connectionRevision,
+    pricing_revision: input.pricingRevision,
+    protocol: input.protocol,
+    upstream_model: input.upstreamModel,
+    max_request_bytes: input.maxRequestBytes,
+    max_output_tokens: input.maxOutputTokens,
+    max_requests_per_minute: input.maxRequestsPerMinute,
+    max_concurrent_invocations: input.maxConcurrentInvocations,
+    max_invocation_duration_ms: input.maxInvocationDurationMillis,
+  }, input.expectedRevision, signal, true);
+  const route = parseRoute(result.body);
+  if (route.revision !== result.revision) invalidResponse();
+  return route;
+}
+
+export async function disableRoute(host: PraxisModelHost, value: ModelRoute, disabledRouteRevision: string, signal?: AbortSignal): Promise<void> {
+  assertIdentifier(value.routeKey);
+  assertIdentifier(disabledRouteRevision);
+  const result = await mutation(host, `${basePath}/routes/${encodeURIComponent(value.routeKey)}/disable`, {
+    disabled_route_revision: disabledRouteRevision,
+  }, value.revision, signal);
+  parseMutationStatus(result, "disabled");
+}
+
+async function list<T>(
+  host: PraxisModelHost,
+  path: string,
+  cursor: string | undefined,
+  parseItem: (value: unknown) => T,
+  signal?: AbortSignal,
+): Promise<CursorPage<T>> {
+  const query = new URLSearchParams({ limit: "50" });
+  if (cursor !== undefined) {
+    if (!cursorPattern.test(cursor)) throw new ApiFailure(400, "invalid_request");
+    query.set("cursor", cursor);
+  }
+  const response = await request(host, `${path}?${query.toString()}`, { method: "GET", signal });
+  const value = await responseJSON(response);
+  if (!record(value) || !(exactKeys(value, ["items"]) || exactKeys(value, ["items", "next_cursor"])) ||
+      !Array.isArray(value.items) || value.items.length > 50 ||
+      ("next_cursor" in value && (typeof value.next_cursor !== "string" || !cursorPattern.test(value.next_cursor)))) invalidResponse();
+  return {
+    items: value.items.map(parseItem),
+    ...(typeof value.next_cursor === "string" ? { nextCursor: value.next_cursor } : {}),
+  };
+}
+
+async function mutation(
+  host: PraxisModelHost,
+  path: string,
+  body: Record<string, unknown> | undefined,
+  expectedRevision: number | undefined,
+  signal?: AbortSignal,
+  allowZero = false,
+): Promise<{ body: unknown; revision: number }> {
+  if (expectedRevision !== undefined && !(allowZero ? nonNegativeInteger(expectedRevision) : positiveInteger(expectedRevision))) {
+    throw new ApiFailure(400, "invalid_request");
+  }
+  const response = await request(host, path, {
+    method: "POST",
+    headers: {
+      "Idempotency-Key": crypto.randomUUID(),
+      ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+      ...(expectedRevision === undefined ? {} : { "If-Match": `"${expectedRevision}"` }),
+    },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    signal,
+  });
+  return { body: await responseJSON(response), revision: responseRevision(response) };
+}
+
+function request(host: PraxisModelHost, path: string, init: RequestInit): Promise<Response> {
+  return host.request({
+    audience: modelAudience,
+    path,
+    init: { ...init, credentials: "omit", headers: { Accept: "application/json", ...(init.headers ?? {}) } },
+  });
+}
+
+export function parseCatalogRoute(value: unknown): CatalogRoute {
+  if (!record(value) || !exactKeys(value, ["route_key", "route_revision", "protocol", "model", "max_output_tokens"]) ||
+      !validIdentifier(value.route_key) || !validIdentifier(value.route_revision) || !validProtocol(value.protocol) ||
+      !validText(value.model, 256) || !positiveInteger(value.max_output_tokens)) invalidResponse();
+  return {
+    routeKey: value.route_key,
+    routeRevision: value.route_revision,
+    protocol: value.protocol,
+    model: value.model,
+    maxOutputTokens: value.max_output_tokens,
+  };
+}
+
+export function parseConnection(value: unknown): ProviderConnection {
+  if (!record(value)) invalidResponse();
+  const baseKeys = ["connection_key", "connection_revision", "provider", "upstream", "credential_secret_id", "credential_grant_id", "credential_purpose", "auth_scheme", "status", "revision"];
+  const keys = "auth_header_name" in value ? [...baseKeys, "auth_header_name"] : baseKeys;
+  if (!exactKeys(value, keys) || !validIdentifier(value.connection_key) || !validIdentifier(value.connection_revision) ||
+      !validIdentifier(value.provider) || !validHTTPSURL(value.upstream) || !validIdentifier(value.credential_secret_id) ||
+      !validIdentifier(value.credential_grant_id) || value.credential_purpose !== "native_model_provider" ||
+      !validAuthScheme(value.auth_scheme) || (value.status !== "active" && value.status !== "revoked") ||
+      !positiveInteger(value.revision) || ("auth_header_name" in value && !validHeaderName(value.auth_header_name))) invalidResponse();
+  if (value.auth_scheme === "custom_header" && !("auth_header_name" in value) || value.auth_scheme !== "custom_header" && "auth_header_name" in value) invalidResponse();
+  return {
+    connectionKey: value.connection_key,
+    connectionRevision: value.connection_revision,
+    provider: value.provider,
+    upstream: value.upstream,
+    credentialSecretId: value.credential_secret_id,
+    credentialGrantId: value.credential_grant_id,
+    credentialPurpose: "native_model_provider",
+    authScheme: value.auth_scheme,
+    ...(typeof value.auth_header_name === "string" ? { authHeaderName: value.auth_header_name } : {}),
+    status: value.status,
+    revision: value.revision,
+  };
+}
+
+export function parsePricing(value: unknown): PricingRevision {
+  const keys = [
+    "pricing_revision", "currency", "input_provider_micros_per_million", "output_provider_micros_per_million",
+    "cache_read_provider_micros_per_million", "cache_write_provider_micros_per_million",
+    "input_credit_units_per_million", "output_credit_units_per_million",
+    "cache_read_credit_units_per_million", "cache_write_credit_units_per_million", "status", "revision",
+  ];
+  if (!record(value) || !exactKeys(value, keys) || !validPricingIdentifier(value.pricing_revision) ||
+      (value.currency !== "USD" && value.currency !== "CNY") ||
+      !keys.slice(2, 10).every((key) => nonNegativeInteger(value[key])) ||
+      (value.status !== "published" && value.status !== "retired") || !positiveInteger(value.revision)) invalidResponse();
+  return {
+    pricingRevision: value.pricing_revision,
+    currency: value.currency,
+    inputProviderMicrosPerMillion: value.input_provider_micros_per_million as number,
+    outputProviderMicrosPerMillion: value.output_provider_micros_per_million as number,
+    cacheReadProviderMicrosPerMillion: value.cache_read_provider_micros_per_million as number,
+    cacheWriteProviderMicrosPerMillion: value.cache_write_provider_micros_per_million as number,
+    inputCreditUnitsPerMillion: value.input_credit_units_per_million as number,
+    outputCreditUnitsPerMillion: value.output_credit_units_per_million as number,
+    cacheReadCreditUnitsPerMillion: value.cache_read_credit_units_per_million as number,
+    cacheWriteCreditUnitsPerMillion: value.cache_write_credit_units_per_million as number,
+    status: value.status,
+    revision: value.revision,
+  };
+}
+
+export function parseRoute(value: unknown): ModelRoute {
+  const keys = ["route_key", "route_revision", "connection_key", "connection_revision", "pricing_revision", "protocol", "upstream_model",
+    "max_request_bytes", "max_output_tokens", "max_requests_per_minute", "max_concurrent_invocations", "max_invocation_duration_ms", "status", "revision"];
+  if (!record(value) || !exactKeys(value, keys) ||
+      ![value.route_key, value.route_revision, value.connection_key, value.connection_revision].every(validIdentifier) ||
+      !validPricingIdentifier(value.pricing_revision) || !validProtocol(value.protocol) || !validText(value.upstream_model, 256) ||
+      !keys.slice(7, 12).every((key) => positiveInteger(value[key])) ||
+      (value.status !== "published" && value.status !== "disabled") || !positiveInteger(value.revision)) invalidResponse();
+  return {
+    routeKey: value.route_key as string,
+    routeRevision: value.route_revision as string,
+    connectionKey: value.connection_key as string,
+    connectionRevision: value.connection_revision as string,
+    pricingRevision: value.pricing_revision as string,
+    protocol: value.protocol,
+    upstreamModel: value.upstream_model,
+    maxRequestBytes: value.max_request_bytes as number,
+    maxOutputTokens: value.max_output_tokens as number,
+    maxRequestsPerMinute: value.max_requests_per_minute as number,
+    maxConcurrentInvocations: value.max_concurrent_invocations as number,
+    maxInvocationDurationMillis: value.max_invocation_duration_ms as number,
+    status: value.status,
+    revision: value.revision,
+  };
+}
+
+function pricingWire(input: PublishPricingInput): Record<string, unknown> {
+  return {
+    pricing_revision: input.pricingRevision,
+    currency: input.currency,
+    input_provider_micros_per_million: input.inputProviderMicrosPerMillion,
+    output_provider_micros_per_million: input.outputProviderMicrosPerMillion,
+    cache_read_provider_micros_per_million: input.cacheReadProviderMicrosPerMillion,
+    cache_write_provider_micros_per_million: input.cacheWriteProviderMicrosPerMillion,
+    input_credit_units_per_million: input.inputCreditUnitsPerMillion,
+    output_credit_units_per_million: input.outputCreditUnitsPerMillion,
+    cache_read_credit_units_per_million: input.cacheReadCreditUnitsPerMillion,
+    cache_write_credit_units_per_million: input.cacheWriteCreditUnitsPerMillion,
+  };
+}
+
+function parseMutationStatus(result: { body: unknown; revision: number }, status: "revoked" | "retired" | "disabled"): void {
+  if (!record(result.body) || !exactKeys(result.body, ["status", "revision"]) ||
+      result.body.status !== status || result.body.revision !== result.revision) invalidResponse();
+}
+
+function responseRevision(response: Response): number {
+  const raw = response.headers.get("ETag");
+  if (raw === null || !/^"[1-9][0-9]*"$/.test(raw)) invalidResponse();
+  const token = raw.slice(1, -1);
+  const revision = Number(token);
+  if (!positiveInteger(revision) || String(revision) !== token) invalidResponse();
+  return revision;
+}
+
+async function responseJSON(response: Response): Promise<unknown> {
+  if (!response.ok) throw await failureFrom(response);
+  const type = response.headers.get("Content-Type")?.split(";", 1)[0]?.trim().toLowerCase();
+  if (type !== "application/json") invalidResponse();
+  const text = await readLimitedText(response, 256 * 1024);
+  try { return JSON.parse(text) as unknown; } catch { invalidResponse(); }
+}
+
+async function failureFrom(response: Response): Promise<ApiFailure> {
+  let code = "request_failed";
+  try {
+    const value = JSON.parse(await readLimitedText(response, 8 * 1024)) as unknown;
+    if (record(value) && (validText(value.error, 128) || validText(value.code, 128))) code = String(value.error ?? value.code);
+  } catch { /* Remote details intentionally collapse to a stable local code. */ }
+  return new ApiFailure(response.status, code);
+}
+
+async function readLimitedText(response: Response, limit: number): Promise<string> {
+  const declared = Number(response.headers.get("Content-Length"));
+  if (Number.isFinite(declared) && declared > limit) throw new ApiFailure(502, "response_too_large");
+  if (!response.body) return "";
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let size = 0;
+  let result = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > limit) { await reader.cancel(); throw new ApiFailure(502, "response_too_large"); }
+    result += decoder.decode(value, { stream: true });
+  }
+  return result + decoder.decode();
+}
+
+function assertIdentifier(value: string): void { if (!validIdentifier(value)) throw new ApiFailure(400, "invalid_request"); }
+function assertPricingIdentifier(value: string): void { if (!validPricingIdentifier(value)) throw new ApiFailure(400, "invalid_request"); }
+export function validIdentifier(value: unknown): value is string { return typeof value === "string" && identifier.test(value); }
+export function validPricingIdentifier(value: unknown): value is string { return typeof value === "string" && pricingIdentifier.test(value); }
+export function validHeaderName(value: unknown): value is string {
+  return typeof value === "string" && headerNamePattern.test(value) && !forbiddenAuthenticationHeaders.has(value.toLowerCase());
+}
+export function validHTTPSURL(value: unknown): value is string {
+  if (typeof value !== "string" || value.length > 2048) return false;
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === "https:" && parsed.username === "" && parsed.password === "" && parsed.port === "" &&
+      parsed.search === "" && parsed.hash === "" && parsed.pathname === "/" && validOriginHostname(parsed.hostname);
+  } catch { return false; }
+}
+function validOriginHostname(value: string): boolean {
+  const hostname = value.endsWith(".") ? value.slice(0, -1) : value;
+  if (hostname === "" || hostname.length > 253 || hostname.toLowerCase() === "localhost") return false;
+  if (hostname.startsWith("[") && hostname.endsWith("]")) return /^[0-9a-f:]+$/i.test(hostname.slice(1, -1));
+  return hostname.split(".").every((label) => label.length > 0 && label.length <= 63 &&
+    !label.startsWith("-") && !label.endsWith("-") && /^[a-z0-9-]+$/i.test(label));
+}
+function validProtocol(value: unknown): value is ModelProtocol { return typeof value === "string" && protocols.has(value as ModelProtocol); }
+function validAuthScheme(value: unknown): value is AuthScheme { return typeof value === "string" && authSchemes.has(value as AuthScheme); }
+function validText(value: unknown, maximum: number): value is string { return typeof value === "string" && value.length > 0 && value.length <= maximum && !/[\u0000\r\n<>]/.test(value); }
+function positiveInteger(value: unknown): value is number { return typeof value === "number" && Number.isSafeInteger(value) && value > 0; }
+function nonNegativeInteger(value: unknown): value is number { return typeof value === "number" && Number.isSafeInteger(value) && value >= 0; }
+function record(value: unknown): value is Record<string, unknown> { return typeof value === "object" && value !== null && !Array.isArray(value); }
+function exactKeys(value: Record<string, unknown>, expected: string[]): boolean {
+  const actual = Object.keys(value).sort();
+  const sorted = [...expected].sort();
+  return actual.length === sorted.length && actual.every((key, index) => key === sorted[index]);
+}
+function invalidResponse(): never { throw new ApiFailure(502, "invalid_response"); }

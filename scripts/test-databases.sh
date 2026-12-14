@@ -111,5 +111,5 @@ export PRAXIS_LLM_GATEWAY_TEST_POSTGRES_SCHEMA=public
 export PRAXIS_LLM_GATEWAY_TEST_MYSQL_DSN="praxis_gateway:${database_password}@tcp(127.0.0.1:${mysql_port})/praxis_gateway?parseTime=true&timeout=5s&readTimeout=5s&writeTimeout=5s"
 export PRAXIS_LLM_GATEWAY_TEST_TIDB_DSN="root:@tcp(127.0.0.1:${tidb_port})/test?parseTime=true&timeout=5s&readTimeout=5s&writeTimeout=5s"
 
-cd "$repository_root"
+cd "$repository_root/backend"
 go test ./internal/runtimebindings/modelgateway -run '^TestExternalDatabaseModelGatewayContract$' -count=1 -v
