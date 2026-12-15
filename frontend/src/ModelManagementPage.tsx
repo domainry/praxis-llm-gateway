@@ -25,6 +25,7 @@ import {
   type AuthScheme,
   type CatalogRoute,
   type CursorPage,
+  type ModelAccessRuleConfig,
   type ModelProtocol,
   type ModelRoute,
   type OverrideScopeType,
@@ -542,7 +543,8 @@ function RouteDialog({ open, initialRoute, host, t, onOpenChange, onComplete }: 
           targets: routingPolicy.targets ? [...routingPolicy.targets] : [],
           fallbacks: routingPolicy.fallbacks ? [...routingPolicy.fallbacks] : [],
           overrides: routingPolicy.overrides ? [...routingPolicy.overrides] : [],
-        } : { strategy: "primary", targets: [], fallbacks: [], overrides: [] },
+          accessRules: routingPolicy.accessRules ? [...routingPolicy.accessRules] : [],
+        } : { strategy: "primary", targets: [], fallbacks: [], overrides: [], accessRules: [] },
       };
     }
     return {
@@ -628,6 +630,19 @@ function RouteDialog({ open, initialRoute, host, t, onOpenChange, onComplete }: 
 
   function removeOverride(idx: number) {
     updatePolicy({ overrides: (policy.overrides ?? []).filter((_, i) => i !== idx) });
+  }
+
+  function addAccessRule() {
+    const next: ModelAccessRuleConfig = { effect: "allow", scopeType: "all", status: "active" };
+    updatePolicy({ accessRules: [...(policy.accessRules ?? []), next] });
+  }
+
+  function updateAccessRule(idx: number, patch: Partial<ModelAccessRuleConfig>) {
+    updatePolicy({ accessRules: (policy.accessRules ?? []).map((item, i) => (i === idx ? { ...item, ...patch } : item)) });
+  }
+
+  function removeAccessRule(idx: number) {
+    updatePolicy({ accessRules: (policy.accessRules ?? []).filter((_, i) => i !== idx) });
   }
 
   async function submit(event: React.FormEvent) {
@@ -782,6 +797,28 @@ function RouteDialog({ open, initialRoute, host, t, onOpenChange, onComplete }: 
                 <Field label={t.text("upstreamModel")}><Input value={ov.upstreamModel} onChange={(e) => updateOverride(idx, { upstreamModel: e.target.value })} /></Field>
               </div>
               <Button type="button" variant="ghost" onClick={() => removeOverride(idx)}>{t.text("removeItem")}</Button>
+            </div>
+          ))}
+        </div>
+
+        <div className="pm-policy-section">
+          <div className="pm-policy-section__head">
+            <strong>模型访问权限规则 (M01)</strong>
+            <Button type="button" variant="ghost" onClick={addAccessRule}><Plus size={14} aria-hidden="true" />添加权限规则</Button>
+          </div>
+          {(policy.accessRules ?? []).map((rule, idx) => (
+            <div key={idx} className="pm-policy-item">
+              <div className="pm-policy-item__grid">
+                <Field label="动作">
+                  <Select value={rule.effect} onChange={(e) => updateAccessRule(idx, { effect: e.target.value as "allow" | "deny" })} options={[{ value: "allow", label: "允许 (Allow)" }, { value: "deny", label: "显式拒绝 (Deny)" }]} />
+                </Field>
+                <Field label={t.text("scopeType")}>
+                  <Select value={rule.scopeType} onChange={(e) => updateAccessRule(idx, { scopeType: e.target.value as ModelAccessRuleConfig["scopeType"], scopeId: "" })} options={[{ value: "all", label: "全员" }, { value: "organization", label: t.text("scopeOrganization") }, { value: "role", label: t.text("scopeRole") }, { value: "user", label: t.text("scopeUser") }]} />
+                </Field>
+                {rule.scopeType !== "all" ? <Field label={t.text("scopeId")}><Input value={rule.scopeId ?? ""} onChange={(e) => updateAccessRule(idx, { scopeId: e.target.value })} placeholder="org-rd / role-dev / user-1" /></Field> : null}
+                {rule.scopeType === "organization" ? <label className="pm-checkbox"><input type="checkbox" checked={Boolean(rule.includeSubOrgs)} onChange={(e) => updateAccessRule(idx, { includeSubOrgs: e.target.checked })} /><span>包含下级组织</span></label> : null}
+              </div>
+              <Button type="button" variant="ghost" onClick={() => removeAccessRule(idx)}>{t.text("removeItem")}</Button>
             </div>
           ))}
         </div>

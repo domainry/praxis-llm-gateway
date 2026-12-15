@@ -37,11 +37,20 @@ export interface RouteOverrideConfig {
   upstreamModel: string;
 }
 
+export interface ModelAccessRuleConfig {
+  effect: "allow" | "deny";
+  scopeType: "all" | "organization" | "role" | "user";
+  scopeId?: string;
+  includeSubOrgs?: boolean;
+  status?: "active" | "disabled";
+}
+
 export interface RoutingPolicy {
   strategy?: RoutingStrategy;
   targets?: RouteTargetConfig[];
   fallbacks?: RouteFallbackConfig[];
   overrides?: RouteOverrideConfig[];
+  accessRules?: ModelAccessRuleConfig[];
 }
 
 export interface RouteProbeTargetResult {
@@ -452,7 +461,16 @@ function parseRoutingPolicy(value: unknown): RoutingPolicy | undefined {
       upstreamModel: String(ov.upstream_model ?? ""),
     }));
   }
-  if (!policy.strategy && !policy.targets?.length && !policy.fallbacks?.length && !policy.overrides?.length) return undefined;
+  if (Array.isArray(value.access_rules) && value.access_rules.length > 0) {
+    policy.accessRules = value.access_rules.filter(record).map((r) => ({
+      effect: r.effect === "deny" ? "deny" : "allow",
+      scopeType: (r.scope_type === "all" || r.scope_type === "organization" || r.scope_type === "role" || r.scope_type === "user") ? r.scope_type : "all",
+      ...(typeof r.scope_id === "string" && r.scope_id ? { scopeId: r.scope_id } : {}),
+      ...(typeof r.include_sub_orgs === "boolean" ? { includeSubOrgs: r.include_sub_orgs } : {}),
+      ...(r.status === "disabled" ? { status: "disabled" } : { status: "active" }),
+    }));
+  }
+  if (!policy.strategy && !policy.targets?.length && !policy.fallbacks?.length && !policy.overrides?.length && !policy.accessRules?.length) return undefined;
   return policy;
 }
 
@@ -461,7 +479,8 @@ function routingPolicyWire(policy: RoutingPolicy, defaultProtocol: ModelProtocol
   const targets = (policy.targets ?? []).filter((t) => t.connectionKey && t.connectionRevision && t.upstreamModel);
   const fallbacks = (policy.fallbacks ?? []).filter((fb) => fb.connectionKey && fb.connectionRevision && fb.upstreamModel);
   const overrides = (policy.overrides ?? []).filter((ov) => ov.scopeId && ov.connectionKey && ov.connectionRevision && ov.upstreamModel);
-  if (strategy === "primary" && targets.length === 0 && fallbacks.length === 0 && overrides.length === 0) {
+  const accessRules = (policy.accessRules ?? []).filter((r) => r.scopeType === "all" || Boolean(r.scopeId));
+  if (strategy === "primary" && targets.length === 0 && fallbacks.length === 0 && overrides.length === 0 && accessRules.length === 0) {
     return undefined;
   }
   return {
@@ -496,6 +515,15 @@ function routingPolicyWire(policy: RoutingPolicy, defaultProtocol: ModelProtocol
         pricing_revision: ov.pricingRevision,
         protocol: ov.protocol || defaultProtocol,
         upstream_model: ov.upstreamModel,
+      })),
+    } : {}),
+    ...(accessRules.length > 0 ? {
+      access_rules: accessRules.map((r) => ({
+        effect: r.effect,
+        scope_type: r.scopeType,
+        ...(r.scopeType !== "all" && r.scopeId ? { scope_id: r.scopeId } : {}),
+        ...(r.includeSubOrgs ? { include_sub_orgs: true } : {}),
+        status: r.status ?? "active",
       })),
     } : {}),
   };
