@@ -68,6 +68,16 @@ func Invoke(
 	if err := validateRoute(input, route); err != nil {
 		return rejectBeforeInvocation(ctx, capabilities, input, domain.InvocationRouteScopeMismatch, err)
 	}
+	// M01: Enforce per-model authorization BEFORE reading secrets, calling upstream, or billing usage.
+	if allowed, _ := route.RoutingPolicy.EvaluateModelAccess(domain.ModelSubjectContext{
+		TenantID:       input.Principal.TenantID,
+		UserID:         input.Principal.UserID,
+		OrgIDs:         input.Principal.OrgIDs,
+		AncestorOrgIDs: input.Principal.AncestorOrgIDs,
+		Roles:          input.Principal.Roles,
+	}, capabilities.Now().UTC().UnixMilli()); !allowed {
+		return rejectBeforeInvocation(ctx, capabilities, input, domain.InvocationRouteDenied, domain.ErrForbidden)
+	}
 	facts, err := capabilities.Inspect(input.Protocol, input.ProviderPath, input.Body)
 	if err != nil || (facts.Streaming && input.StreamSink == nil) || !facts.MatchesRoute(route) {
 		return domain.ProviderResult{}, domain.ErrInvalidRequest

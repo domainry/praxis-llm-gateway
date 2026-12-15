@@ -52,11 +52,30 @@ type RouteOverride struct {
 	UpstreamModel      string   `json:"upstream_model"`
 }
 
+type ModelAccessRule struct {
+	Effect         string `json:"effect"`     // allow | deny
+	ScopeType      string `json:"scope_type"` // all | organization | role | user
+	ScopeID        string `json:"scope_id,omitempty"`
+	IncludeSubOrgs bool   `json:"include_sub_orgs,omitempty"`
+	ValidFromMs    int64  `json:"valid_from_ms,omitempty"`
+	ValidUntilMs   int64  `json:"valid_until_ms,omitempty"`
+	Status         string `json:"status,omitempty"` // active (default) | disabled
+}
+
+type ModelSubjectContext struct {
+	TenantID       string
+	UserID         string
+	OrgIDs         []string
+	AncestorOrgIDs []string
+	Roles          []string
+}
+
 type RoutingPolicy struct {
-	Strategy  string          `json:"strategy,omitempty"`
-	Targets   []RouteTarget   `json:"targets,omitempty"`
-	Fallbacks []RouteFallback `json:"fallbacks,omitempty"`
-	Overrides []RouteOverride `json:"overrides,omitempty"`
+	Strategy    string            `json:"strategy,omitempty"`
+	Targets     []RouteTarget     `json:"targets,omitempty"`
+	Fallbacks   []RouteFallback   `json:"fallbacks,omitempty"`
+	Overrides   []RouteOverride   `json:"overrides,omitempty"`
+	AccessRules []ModelAccessRule `json:"access_rules,omitempty"`
 }
 
 type ResolvedRouteTarget struct {
@@ -109,7 +128,8 @@ func (policy RoutingPolicy) IsEmpty() bool {
 	return (strategy == "" || strategy == RoutingStrategyPrimary) &&
 		len(policy.Targets) == 0 &&
 		len(policy.Fallbacks) == 0 &&
-		len(policy.Overrides) == 0
+		len(policy.Overrides) == 0 &&
+		len(policy.AccessRules) == 0
 }
 
 func (policy RoutingPolicy) Normalize(defaultProtocol Protocol) RoutingPolicy {
@@ -185,6 +205,24 @@ func (policy RoutingPolicy) Normalize(defaultProtocol Protocol) RoutingPolicy {
 			})
 		}
 	}
+	if len(policy.AccessRules) > 0 {
+		normalized.AccessRules = make([]ModelAccessRule, 0, len(policy.AccessRules))
+		for _, rule := range policy.AccessRules {
+			status := strings.TrimSpace(rule.Status)
+			if status == "" {
+				status = "active"
+			}
+			normalized.AccessRules = append(normalized.AccessRules, ModelAccessRule{
+				Effect:         strings.TrimSpace(rule.Effect),
+				ScopeType:      strings.TrimSpace(rule.ScopeType),
+				ScopeID:        strings.TrimSpace(rule.ScopeID),
+				IncludeSubOrgs: rule.IncludeSubOrgs,
+				ValidFromMs:    rule.ValidFromMs,
+				ValidUntilMs:   rule.ValidUntilMs,
+				Status:         status,
+			})
+		}
+	}
 	return normalized
 }
 
@@ -247,7 +285,77 @@ func (policy RoutingPolicy) Validate(routeProtocol Protocol) error {
 			return err
 		}
 	}
+	for _, rule := range policy.AccessRules {
+		if rule.Effect != "allow" && rule.Effect != "deny" {
+			return ErrConfigurationInvalid
+		}
+		switch rule.ScopeType {
+		case "all", OverrideScopeOrganization, OverrideScopeRole, OverrideScopeUser:
+		default:
+			return ErrConfigurationInvalid
+		}
+		if rule.ScopeType != "all" && !ValidConfigurationIdentifier(rule.ScopeID) {
+			return ErrConfigurationInvalid
+		}
+	}
 	return nil
+}
+
+// EvaluateModelAccess enforces M01 + A02 per-model authorization rules.
+// Explicit deny always overrides allow; when rules are configured, unmatched subjects are denied by default.
+func EvaluateModelAccessRules(rules []ModelAccessRule, subject ModelSubjectContext, nowMs int64) (bool, string) {
+	if len(rules) == 0 {
+		return true, "enterprise_default_allow"
+	}
+	matchedAllow := false
+	hasActiveRule := false
+	for _, rule := range rules {
+		status := strings.TrimSpace(rule.Status)
+		if status != "" && status != "active" {
+			continue
+		}
+		hasActiveRule = true
+		if rule.ValidFromMs > 0 && nowMs < rule.ValidFromMs {
+			continue
+		}
+		if rule.ValidUntilMs > 0 && nowMs > rule.ValidUntilMs {
+			continue
+		}
+		applies := false
+		switch rule.ScopeType {
+		case "all":
+			applies = true
+		case OverrideScopeUser:
+			applies = subject.UserID != "" && rule.ScopeID == subject.UserID
+		case OverrideScopeRole:
+			applies = rule.ScopeID != "" && slices.Contains(subject.Roles, rule.ScopeID)
+		case OverrideScopeOrganization:
+			if rule.ScopeID != "" {
+				applies = slices.Contains(subject.OrgIDs, rule.ScopeID) ||
+					(rule.IncludeSubOrgs && slices.Contains(subject.AncestorOrgIDs, rule.ScopeID))
+			}
+		}
+		if !applies {
+			continue
+		}
+		if rule.Effect == "deny" {
+			return false, "explicit_model_deny_rule"
+		}
+		if rule.Effect == "allow" {
+			matchedAllow = true
+		}
+	}
+	if !hasActiveRule {
+		return true, "no_active_access_rules"
+	}
+	if matchedAllow {
+		return true, "model_allow_rule_matched"
+	}
+	return false, "default_deny_no_matching_model_rule"
+}
+
+func (policy RoutingPolicy) EvaluateModelAccess(subject ModelSubjectContext, nowMs int64) (bool, string) {
+	return EvaluateModelAccessRules(policy.AccessRules, subject, nowMs)
 }
 
 func validateTargetBinding(connectionKey, connectionRevision, pricingRevision string, protocol Protocol, upstreamModel string, routeProtocol Protocol) error {

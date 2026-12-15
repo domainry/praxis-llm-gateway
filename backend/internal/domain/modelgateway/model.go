@@ -44,6 +44,9 @@ type RuntimePrincipal struct {
 	UserID                string
 	RuntimeID             string
 	AuthorizationRevision string
+	OrgIDs                []string
+	AncestorOrgIDs        []string
+	Roles                 []string
 	Capabilities          map[string]struct{}
 }
 

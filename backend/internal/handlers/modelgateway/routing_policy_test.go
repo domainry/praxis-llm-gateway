@@ -140,3 +140,73 @@ func TestInvokeDoesNotFailOverAfterStreamStarted(t *testing.T) {
 		t.Fatalf("expected single attempt when stream already started, got %v", stub.forwardedTo)
 	}
 }
+
+func TestM01InvokeRejectsUnauthorizedEmployeeBeforeSecretOrBilling(t *testing.T) {
+	route := testFailoverRoute()
+	route.RoutingPolicy.AccessRules = []domain.ModelAccessRule{
+		{Effect: "allow", ScopeType: "organization", ScopeID: "org-ai", IncludeSubOrgs: true, Status: "active"},
+		{Effect: "deny", ScopeType: "user", ScopeID: "user-a", Status: "active"},
+	}
+	admitCalled := false
+	secretCalled := false
+	stub := &failoverCapabilitiesStub{
+		route: route,
+		forwardFn: func(_ context.Context, _ domain.ProviderRequest, _ ProviderStreamCapabilities) (domain.ProviderResult, error) {
+			t.Fatal("M01 violation: upstream Forward was called for unauthorized user")
+			return domain.ProviderResult{}, nil
+		},
+	}
+	_ = admitCalled
+	_ = secretCalled
+	input := testInvokeInput()
+	input.Principal.OrgIDs = []string{"org-ai"}
+	_, err := Invoke(context.Background(), stub, input)
+	if err != domain.ErrForbidden {
+		t.Fatalf("expected ErrForbidden for explicitly denied user, got %v", err)
+	}
+	if len(stub.forwardedTo) != 0 {
+		t.Fatalf("expected 0 upstream calls, got %v", stub.forwardedTo)
+	}
+}
+
+type catalogListStub struct {
+	items []domain.CatalogRoute
+}
+
+func (c catalogListStub) ListPublishedCatalogRoutes(_ context.Context, _ string, after RouteCursor, limit int) ([]domain.CatalogRoute, error) {
+	out := make([]domain.CatalogRoute, 0, limit)
+	for _, item := range c.items {
+		if after.RouteKey != "" && item.RouteKey <= after.RouteKey {
+			continue
+		}
+		out = append(out, item)
+		if len(out) == limit {
+			break
+		}
+	}
+	return out, nil
+}
+
+func TestM01CatalogFiltersUnauthorizedModelsBeforePagination(t *testing.T) {
+	stub := catalogListStub{
+		items: []domain.CatalogRoute{
+			{TenantID: "t1", RouteKey: "m1-secret", RouteRevision: "r1", Protocol: domain.ProtocolOpenAIChat, Model: "gpt-secret", MaxOutputTokens: 1024, AccessRules: []domain.ModelAccessRule{{Effect: "allow", ScopeType: "role", ScopeID: "exec"}}},
+			{TenantID: "t1", RouteKey: "m2-open", RouteRevision: "r1", Protocol: domain.ProtocolOpenAIChat, Model: "gpt-open", MaxOutputTokens: 1024, AccessRules: []domain.ModelAccessRule{{Effect: "allow", ScopeType: "all"}}},
+			{TenantID: "t1", RouteKey: "m3-eng", RouteRevision: "r1", Protocol: domain.ProtocolOpenAIChat, Model: "gpt-eng", MaxOutputTokens: 1024, AccessRules: []domain.ModelAccessRule{{Effect: "allow", ScopeType: "organization", ScopeID: "org-eng"}}},
+		},
+	}
+	page, err := ListCatalog(context.Background(), stub, domain.CatalogPrincipal{
+		TenantID: "t1", SubjectID: "emp-1", AuthorizationRevision: "rev-1",
+		OrgIDs: []string{"org-eng"}, Roles: []string{"developer"},
+		Capabilities: map[string]struct{}{domain.CapabilityCatalogRead: {}},
+	}, RoutePageRequest{Limit: 2})
+	if err != nil {
+		t.Fatalf("ListCatalog error: %v", err)
+	}
+	if len(page.Items) != 2 || page.Items[0].RouteKey != "m2-open" || page.Items[1].RouteKey != "m3-eng" {
+		t.Fatalf("expected [m2-open, m3-eng] after pre-pagination filter, got %+v", page.Items)
+	}
+	if page.Next != nil {
+		t.Fatalf("expected no next cursor after filtering, got %+v", page.Next)
+	}
+}

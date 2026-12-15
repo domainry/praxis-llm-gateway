@@ -2,6 +2,7 @@ package modelgateway
 
 import (
 	"context"
+	"time"
 
 	domain "github.com/domainry/praxis-llm-gateway/internal/domain/modelgateway"
 )
@@ -95,21 +96,43 @@ func ListCatalog(
 			return CatalogPage{}, domain.ErrConfigurationInvalid
 		}
 	}
-	items, err := capabilities.ListPublishedCatalogRoutes(ctx, principal.TenantID, after, limit+1)
-	if err != nil {
-		return CatalogPage{}, err
+	subject := domain.ModelSubjectContext{
+		TenantID:       principal.TenantID,
+		UserID:         principal.SubjectID,
+		OrgIDs:         principal.OrgIDs,
+		AncestorOrgIDs: principal.AncestorOrgIDs,
+		Roles:          principal.Roles,
 	}
-	if len(items) > limit+1 {
-		return CatalogPage{}, domain.ErrForbidden
-	}
-	for _, item := range items {
-		if item.Validate() != nil || item.TenantID != principal.TenantID {
+	nowMs := time.Now().UTC().UnixMilli()
+	authorized := make([]domain.CatalogRoute, 0, limit+1)
+	cursor := after
+	for len(authorized) < limit+1 {
+		batch, err := capabilities.ListPublishedCatalogRoutes(ctx, principal.TenantID, cursor, limit+1)
+		if err != nil {
+			return CatalogPage{}, err
+		}
+		if len(batch) > limit+1 {
 			return CatalogPage{}, domain.ErrForbidden
 		}
+		for _, item := range batch {
+			if item.Validate() != nil || item.TenantID != principal.TenantID {
+				return CatalogPage{}, domain.ErrForbidden
+			}
+			if allowed, _ := domain.EvaluateModelAccessRules(item.AccessRules, subject, nowMs); allowed {
+				authorized = append(authorized, item)
+				if len(authorized) == limit+1 {
+					break
+				}
+			}
+		}
+		if len(batch) < limit+1 {
+			break
+		}
+		cursor = RouteCursor{RouteKey: batch[len(batch)-1].RouteKey}
 	}
-	page := CatalogPage{Items: items}
-	if len(items) > limit {
-		page.Items = append([]domain.CatalogRoute(nil), items[:limit]...)
+	page := CatalogPage{Items: authorized}
+	if len(authorized) > limit {
+		page.Items = append([]domain.CatalogRoute(nil), authorized[:limit]...)
 		last := page.Items[len(page.Items)-1]
 		page.Next = &RouteCursor{RouteKey: last.RouteKey}
 	}

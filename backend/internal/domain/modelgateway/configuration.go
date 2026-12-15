@@ -45,6 +45,9 @@ type CatalogPrincipal struct {
 	TenantID              string
 	SubjectID             string
 	AuthorizationRevision string
+	OrgIDs                []string
+	AncestorOrgIDs        []string
+	Roles                 []string
 	Capabilities          map[string]struct{}
 }
 
@@ -548,6 +551,7 @@ type CatalogRoute struct {
 	Protocol        Protocol
 	Model           string
 	MaxOutputTokens int64
+	AccessRules     []ModelAccessRule
 }
 
 func (route CatalogRoute) hasValidIdentity() bool {

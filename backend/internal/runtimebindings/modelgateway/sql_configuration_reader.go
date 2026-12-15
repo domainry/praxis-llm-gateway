@@ -193,6 +193,13 @@ func (reader *SQLConfigurationReader) ListPublishedCatalogRoutes(
 	if err := rows.Err(); err != nil {
 		return nil, domain.ErrConfigurationUnavailable
 	}
+	for index := range items {
+		policy, policyErr := loadRoutePolicy(ctx, reader.database, reader.renderer, tenantID, items[index].RouteKey, items[index].RouteRevision)
+		if policyErr != nil {
+			return nil, domain.ErrConfigurationUnavailable
+		}
+		items[index].AccessRules = policy.AccessRules
+	}
 	return items, nil
 }
 
