@@ -31,8 +31,9 @@ var managementEndpointPolicyTemplates = []EndpointPolicy{
 	managementPolicy("pricing.publish", http.MethodPost, managementBasePath+"/pricing-revisions", domain.CapabilityPricingManage, 16<<10),
 	managementPolicy("pricing.retire", http.MethodPost, managementBasePath+"/pricing-revisions/{pricingRevision}/retire", domain.CapabilityPricingManage, 0),
 	managementPolicy("route.list", http.MethodGet, managementBasePath+"/routes", domain.CapabilityRouteManage, 0),
-	managementPolicy("route.publish", http.MethodPost, managementBasePath+"/routes", domain.CapabilityRouteManage, 16<<10),
+	managementPolicy("route.publish", http.MethodPost, managementBasePath+"/routes", domain.CapabilityRouteManage, 32<<10),
 	managementPolicy("route.disable", http.MethodPost, managementBasePath+"/routes/{routeKey}/disable", domain.CapabilityRouteManage, 4<<10),
+	managementPolicy("route.probe", http.MethodGet, managementBasePath+"/routes/{routeKey}/probe", domain.CapabilityRouteManage, 0),
 }
 
 func managementPolicy(id, method, path, capability string, bodyLimit int64) EndpointPolicy {

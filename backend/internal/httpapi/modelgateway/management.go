@@ -152,6 +152,8 @@ func (handler *managementHandler) endpoint(policy EndpointPolicy) (http.Handler,
 		endpoint = handler.publishRoute
 	case "route.disable":
 		endpoint = handler.disableRoute
+	case "route.probe":
+		endpoint = handler.probeRoute
 	default:
 		return nil, errors.New("management endpoint policy has no handler")
 	}
@@ -396,6 +398,10 @@ func (handler *managementHandler) publishRoute(response http.ResponseWriter, req
 		handler.writeConfigurationError(response, request, err)
 		return
 	}
+	var routingPolicy domain.RoutingPolicy
+	if input.RoutingPolicy != nil {
+		routingPolicy = *input.RoutingPolicy
+	}
 	route, replayed, err := handler.operations.PublishRoute(
 		request.Context(), principal,
 		PublishRouteCommand{
@@ -407,6 +413,7 @@ func (handler *managementHandler) publishRoute(response http.ResponseWriter, req
 			MaxRequestsPerMinute:        input.MaxRequestsPerMinute,
 			MaxConcurrentInvocations:    input.MaxConcurrentInvocations,
 			MaxInvocationDurationMillis: input.MaxInvocationDurationMillis,
+			RoutingPolicy:               routingPolicy,
 		},
 	)
 	handler.writeVersionedMutationResult(
@@ -442,6 +449,20 @@ func (handler *managementHandler) disableRoute(response http.ResponseWriter, req
 		response, request, http.StatusOK, mutationStatusResponse{Status: "disabled", Revision: revision},
 		revision, replayed, err,
 	)
+}
+
+func (handler *managementHandler) probeRoute(response http.ResponseWriter, request *http.Request) {
+	principal, err := managementPrincipal(request, domain.CapabilityRouteManage)
+	if err != nil {
+		handler.writeConfigurationError(response, request, err)
+		return
+	}
+	result, err := handler.operations.ProbeRoute(request.Context(), principal, request.PathValue("routeKey"))
+	if err != nil {
+		handler.writeConfigurationError(response, request, err)
+		return
+	}
+	writeJSON(response, http.StatusOK, result)
 }
 
 func managementPrincipal(request *http.Request, capability string) (domain.ManagementPrincipal, error) {

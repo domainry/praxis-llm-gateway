@@ -2,11 +2,11 @@
   "schema": "praxis-console-source-module-v1",
   "module_key": "praxis-llm-gateway",
   "owner_service": "praxis-llm-gateway",
-  "version": "0.2.7",
+  "version": "0.2.8",
   "shell_contract_version": "praxis-console-shell-v1",
-  "frontend_entry": "/praxis/modules/praxis-llm-gateway/0.2.7/praxis-llm-gateway-module.v0.2.7.js",
-  "content_digest_sha256": "ae615431a19952f1eac99ce4e297ecd75dcb2c5b29381b6e4bf305c40653ea73",
-  "integrity": "sha256-rmFUMaGZUvHqyZzk4pfs113LLFspOBtuS/MFxAZT6nM=",
+  "frontend_entry": "/praxis/modules/praxis-llm-gateway/0.2.8/praxis-llm-gateway-module.v0.2.8.js",
+  "content_digest_sha256": "17efacbea09c5037a51b97db3984ee9c0c93515ba1cf5676b9d6141c5737fc67",
+  "integrity": "sha256-F++svqCcUDelG5fbOYTunAyTUVuhz1Z2udYUHFc3/Gc=",
   "routes": [
     {
       "path": "/models/catalog",

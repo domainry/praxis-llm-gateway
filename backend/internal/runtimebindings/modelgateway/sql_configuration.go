@@ -308,6 +308,9 @@ func (writer *SQLConfigurationWriter) PublishRoute(
 			return false, domain.ErrConfigurationConflict
 		}
 	}
+	if err := upsertRoutePolicy(ctx, transaction, writer.renderer, route, now); err != nil {
+		return false, err
+	}
 	if err := persistConfigurationMutation(
 		ctx, transaction, writer.profile, writer.renderer, mutation, routeAuditEvent(route, mutation, now), now,
 	); err != nil {
@@ -600,7 +603,7 @@ func routeDependenciesAvailable(
 	if connectionKey != route.ConnectionKey || pricingRevision != route.PricingRevision {
 		return domain.ErrConfigurationConflict
 	}
-	return nil
+	return verifyPolicyDependenciesAvailable(ctx, database, renderer, route)
 }
 
 func loadRouteDefinitionForUpdate(

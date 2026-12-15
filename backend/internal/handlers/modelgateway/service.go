@@ -82,7 +82,10 @@ func Invoke(
 			return rejectBeforeInvocation(ctx, capabilities, input, domain.InvocationContextDenied, domain.ErrContextRejected)
 		}
 	}
-	providerBody, err := capabilities.BindModel(input.Protocol, input.ProviderPath, input.Body, route.RouteKey, route.UpstreamModel)
+	plan := route.ExecutionPlan(input.RequestID, input.Principal.UserID)
+	primary := plan[0]
+
+	providerBody, err := capabilities.BindModel(input.Protocol, input.ProviderPath, input.Body, route.RouteKey, primary.UpstreamModel)
 	if err != nil || len(providerBody) == 0 || int64(len(providerBody)) > route.MaxRequestBytes {
 		clear(providerBody)
 		return domain.ProviderResult{}, domain.ErrInvalidRequest
@@ -92,9 +95,9 @@ func Invoke(
 	admissionRequest := domain.AdmissionRequest{
 		RequestID: input.RequestID, TenantID: input.Principal.TenantID, UserID: input.Principal.UserID,
 		RuntimeID: input.Principal.RuntimeID, RouteKey: route.RouteKey, RouteRevision: route.RouteRevision,
-		ConnectionKey: route.ConnectionKey, ConnectionRevision: route.ConnectionRevision,
-		Protocol: route.Protocol, Provider: route.Provider, ProviderModel: route.UpstreamModel,
-		RequestedOutputTokens: facts.RequestedTokens, Pricing: route.Pricing,
+		ConnectionKey: primary.ConnectionKey, ConnectionRevision: primary.ConnectionRevision,
+		Protocol: primary.Protocol, Provider: primary.Provider, ProviderModel: primary.UpstreamModel,
+		RequestedOutputTokens: facts.RequestedTokens, Pricing: primary.Pricing,
 	}
 	admission, err := capabilities.Admit(ctx, admissionRequest)
 	if err != nil {
@@ -106,9 +109,9 @@ func Invoke(
 	attempt := domain.InvocationAttempt{
 		RequestID: input.RequestID, TenantID: input.Principal.TenantID, UserID: input.Principal.UserID,
 		RuntimeID: input.Principal.RuntimeID, AuthorizationRevision: input.Principal.AuthorizationRevision,
-		RouteKey: route.RouteKey, RouteRevision: route.RouteRevision, ConnectionKey: route.ConnectionKey,
-		ConnectionRevision: route.ConnectionRevision, PricingRevision: route.Pricing.PricingRevision,
-		Protocol: route.Protocol, Provider: route.Provider, Model: route.UpstreamModel, RequestedOutputTokens: facts.RequestedTokens,
+		RouteKey: route.RouteKey, RouteRevision: route.RouteRevision, ConnectionKey: primary.ConnectionKey,
+		ConnectionRevision: primary.ConnectionRevision, PricingRevision: primary.Pricing.PricingRevision,
+		Protocol: primary.Protocol, Provider: primary.Provider, Model: primary.UpstreamModel, RequestedOutputTokens: facts.RequestedTokens,
 		Streaming: facts.Streaming, AdmissionDigest: admission.AdmissionDigest,
 	}
 	if err := attempt.Validate(); err != nil {
@@ -131,27 +134,65 @@ func Invoke(
 	}
 	defer releaseInvocationPermit(capabilities, permit)
 
-	credential, err := capabilities.Use(ctx, domain.SecretUseRequest{
-		TenantID: input.Principal.TenantID, UserID: input.Principal.UserID,
-		RuntimeID: input.Principal.RuntimeID, WorkspaceID: input.WorkspaceID,
-		SecretID: route.CredentialSecretID, GrantID: route.CredentialGrantID,
-		RouteKey: route.RouteKey, RouteRevision: route.RouteRevision, ConnectionKey: route.ConnectionKey,
-		ConnectionRevision: route.ConnectionRevision, Purpose: route.CredentialPurpose,
-	})
-	if err != nil {
-		return domain.ProviderResult{}, completeFailure(ctx, capabilities, input.Principal.TenantID, input.RequestID, facts.Streaming, "credential_unavailable", err)
+	var (
+		result          domain.ProviderResult
+		providerErr     error
+		providerContext context.Context
+		cancelProvider  context.CancelFunc
+	)
+	for index, candidate := range plan {
+		bodyForCandidate := providerBody
+		var fallbackBody []byte
+		if index > 0 {
+			fallbackBody, err = capabilities.BindModel(input.Protocol, input.ProviderPath, input.Body, route.RouteKey, candidate.UpstreamModel)
+			if err != nil || len(fallbackBody) == 0 || int64(len(fallbackBody)) > route.MaxRequestBytes {
+				clear(fallbackBody)
+				providerErr = domain.ErrInvalidRequest
+				break
+			}
+			bodyForCandidate = fallbackBody
+		}
+		credential, credErr := capabilities.Use(ctx, domain.SecretUseRequest{
+			TenantID: input.Principal.TenantID, UserID: input.Principal.UserID,
+			RuntimeID: input.Principal.RuntimeID, WorkspaceID: input.WorkspaceID,
+			SecretID: candidate.CredentialSecretID, GrantID: candidate.CredentialGrantID,
+			RouteKey: route.RouteKey, RouteRevision: route.RouteRevision, ConnectionKey: candidate.ConnectionKey,
+			ConnectionRevision: candidate.ConnectionRevision, Purpose: candidate.CredentialPurpose,
+		})
+		if credErr != nil {
+			clear(fallbackBody)
+			if index+1 < len(plan) && ctx.Err() == nil && domain.ShouldFailoverTo(plan[index+1], 0, false, true) {
+				continue
+			}
+			return domain.ProviderResult{}, completeFailure(ctx, capabilities, input.Principal.TenantID, input.RequestID, facts.Streaming, "credential_unavailable", credErr)
+		}
+		if cancelProvider != nil {
+			cancelProvider()
+		}
+		providerContext, cancelProvider = context.WithTimeout(ctx, time.Duration(route.MaxInvocationDurationMillis)*time.Millisecond)
+		result, providerErr = capabilities.Forward(providerContext, domain.ProviderRequest{
+			RequestID: input.RequestID, Protocol: candidate.Protocol, Method: input.Method,
+			ProviderPath: input.ProviderPath, RawQuery: input.RawQuery, Headers: cloneHeaders(input.Headers),
+			Body: bodyForCandidate, Upstream: candidate.Upstream, UpstreamModel: candidate.UpstreamModel,
+			AuthScheme: candidate.AuthScheme, AuthHeaderName: candidate.AuthHeaderName, Credential: credential, Streaming: facts.Streaming,
+		}, input.StreamSink)
+		credential.Destroy()
+		clear(fallbackBody)
+		if providerErr == nil {
+			break
+		}
+		if index+1 < len(plan) && !result.StreamStarted && ctx.Err() == nil {
+			timedOut := errors.Is(providerContext.Err(), context.DeadlineExceeded) || errors.Is(providerErr, context.DeadlineExceeded)
+			unavailable := errors.Is(providerErr, domain.ErrProviderUnavailable)
+			if domain.ShouldFailoverTo(plan[index+1], result.HTTPStatus, timedOut, unavailable) {
+				continue
+			}
+		}
+		break
 	}
-	defer credential.Destroy()
-
-	providerContext, cancelProvider := context.WithTimeout(ctx, time.Duration(route.MaxInvocationDurationMillis)*time.Millisecond)
-	defer cancelProvider()
-	result, providerErr := capabilities.Forward(providerContext, domain.ProviderRequest{
-		RequestID: input.RequestID, Protocol: route.Protocol, Method: input.Method,
-		ProviderPath: input.ProviderPath, RawQuery: input.RawQuery, Headers: cloneHeaders(input.Headers),
-		Body: providerBody, Upstream: route.Upstream, UpstreamModel: route.UpstreamModel,
-		AuthScheme: route.AuthScheme, AuthHeaderName: route.AuthHeaderName, Credential: credential, Streaming: facts.Streaming,
-	}, input.StreamSink)
-	credential.Destroy()
+	if cancelProvider != nil {
+		defer cancelProvider()
+	}
 	occurredAt := capabilities.Now().UTC()
 	if occurredAt.IsZero() {
 		return domain.ProviderResult{}, completeFailure(ctx, capabilities, input.Principal.TenantID, input.RequestID, facts.Streaming, "clock_unavailable", domain.ErrSettlementPending)

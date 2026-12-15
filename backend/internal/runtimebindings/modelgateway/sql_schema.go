@@ -13,6 +13,7 @@ const (
 	modelProviderConnectionTable   = "model_provider_connection_revisions"
 	modelPricingRevisionTable      = "model_pricing_revisions"
 	modelRouteTable                = "model_routes"
+	modelRoutePolicyTable          = "model_route_policies"
 	modelConfigurationReceiptTable = "model_configuration_receipts"
 	modelAuditEventTable           = "model_audit_events"
 	modelManagementSecurityTable   = "model_management_security_events"
@@ -29,6 +30,7 @@ const (
 	baselineChecksum               = "sha256:593d6ba0d8ee5b91ec27913fd228f25c9f2a05a07caf8e485a8ecae64516b6b6"
 	tokenBudgetMigrationChecksum   = "sha256:8e4f9a21c3b7405d1e9a87c65f4023b1d7c9e6a504f8b2319c7d6e5a4f3b2109"
 	outboxTraceMigrationChecksum   = "sha256:3c9a7e5b1d2f4a6c8e0b1d3f5a7c9e1b2d4f6a8c0e2b4d6f8a0c2e4b6d8f0a2c"
+	routePolicyMigrationChecksum   = "sha256:7a1e5c9d3b8f2046a1c5e9d3b7f20468a1c5e9d3b7f20468a1c5e9d3b7f20469"
 )
 
 type MigrationApplier interface {
@@ -288,7 +290,7 @@ func ApplyMigrations(ctx context.Context, applier MigrationApplier, database *sq
 	}); err != nil {
 		return err
 	}
-	return applier.ApplyOwnedMigration(ctx, "modelgateway", 3, "settlement_outbox_traces", outboxTraceMigrationChecksum, func(ctx context.Context) error {
+	if err := applier.ApplyOwnedMigration(ctx, "modelgateway", 3, "settlement_outbox_traces", outboxTraceMigrationChecksum, func(ctx context.Context) error {
 		builder := schema.NewTable(renderer, settlementOutboxTraceTable).IfNotExists().Columns(
 			schema.Column("tenant_id", schema.TextKey(200)).NotNull().ASCIIKey(),
 			schema.Column("request_id", schema.TextKey(200)).NotNull().ASCIIKey(),
@@ -301,6 +303,25 @@ func ApplyMigrations(ctx context.Context, applier MigrationApplier, database *sq
 		}
 		if _, err := database.ExecContext(ctx, statement, arguments...); err != nil {
 			return errors.New("create model gateway settlement outbox trace table")
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	return applier.ApplyOwnedMigration(ctx, "modelgateway", 4, "route_policies", routePolicyMigrationChecksum, func(ctx context.Context) error {
+		builder := schema.NewTable(renderer, modelRoutePolicyTable).IfNotExists().Columns(
+			schema.Column("tenant_id", schema.TextKey(200)).NotNull().ASCIIKey(),
+			schema.Column("route_key", schema.TextKey(200)).NotNull().ASCIIKey(),
+			schema.Column("route_revision", schema.TextKey(200)).NotNull().ASCIIKey(),
+			schema.Column("policy_json", schema.Text()).NotNull(),
+			schema.Column("updated_at_ms", schema.BigInt()).NotNull(),
+		).PrimaryKey("tenant_id", "route_key")
+		statement, arguments, err := builder.Build()
+		if err != nil {
+			return err
+		}
+		if _, err := database.ExecContext(ctx, statement, arguments...); err != nil {
+			return errors.New("create model gateway route policies table")
 		}
 		return nil
 	})

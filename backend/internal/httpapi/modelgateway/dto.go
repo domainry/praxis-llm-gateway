@@ -57,9 +57,10 @@ type publishRouteRequest struct {
 	UpstreamModel               string          `json:"upstream_model"`
 	MaxRequestBytes             int64           `json:"max_request_bytes"`
 	MaxOutputTokens             int64           `json:"max_output_tokens"`
-	MaxRequestsPerMinute        int64           `json:"max_requests_per_minute"`
-	MaxConcurrentInvocations    int64           `json:"max_concurrent_invocations"`
-	MaxInvocationDurationMillis int64           `json:"max_invocation_duration_ms"`
+	MaxRequestsPerMinute        int64                 `json:"max_requests_per_minute"`
+	MaxConcurrentInvocations    int64                 `json:"max_concurrent_invocations"`
+	MaxInvocationDurationMillis int64                 `json:"max_invocation_duration_ms"`
+	RoutingPolicy               *domain.RoutingPolicy `json:"routing_policy,omitempty"`
 }
 
 type disableRouteRequest struct {
@@ -116,6 +117,11 @@ func pricingDTO(value domain.PricingRevisionRecord) pricingResponse {
 }
 
 func routeDTO(value domain.RouteDefinition) routeResponse {
+	var policy *domain.RoutingPolicy
+	if !value.RoutingPolicy.IsEmpty() {
+		copyPolicy := value.RoutingPolicy
+		policy = &copyPolicy
+	}
 	return routeResponse{publishRouteRequest: publishRouteRequest{
 		RouteKey: value.RouteKey, RouteRevision: value.RouteRevision,
 		ConnectionKey: value.ConnectionKey, ConnectionRevision: value.ConnectionRevision,
@@ -124,6 +130,7 @@ func routeDTO(value domain.RouteDefinition) routeResponse {
 		MaxRequestsPerMinute:        value.MaxRequestsPerMinute,
 		MaxConcurrentInvocations:    value.MaxConcurrentInvocations,
 		MaxInvocationDurationMillis: value.MaxInvocationDurationMillis,
+		RoutingPolicy:               policy,
 	}, Status: value.Status, Revision: value.Revision}
 }
 

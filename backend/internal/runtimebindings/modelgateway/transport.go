@@ -74,6 +74,40 @@ func (transport *Transport) CloseIdleConnections() {
 	}
 }
 
+// ProbeUpstream performs a bounded SSRF-guarded TLS/HTTP reachability probe against an upstream origin without sending credentials or consuming tokens.
+func (transport *Transport) ProbeUpstream(ctx context.Context, upstream string) (bool, int, int64, string) {
+	startedAt := time.Now()
+	if transport == nil || transport.client == nil || ctx == nil {
+		return false, 0, 0, "transport_unavailable"
+	}
+	origin, err := netpolicy.ParseHTTPSOrigin(upstream)
+	if err != nil {
+		return false, 0, time.Since(startedAt).Milliseconds(), "invalid_upstream"
+	}
+	target := *origin
+	target.Path = "/"
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, target.String(), nil)
+	if err != nil {
+		return false, 0, time.Since(startedAt).Milliseconds(), "invalid_upstream"
+	}
+	req.Header.Set("User-Agent", "praxis-llm-gateway-probe/1.0")
+	resp, err := transport.client.Do(req)
+	latency := time.Since(startedAt).Milliseconds()
+	if err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
+			return false, 0, latency, "timeout"
+		}
+		return false, 0, latency, "connection_failed"
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	// Any non-5xx HTTP response (including 200/401/403/404/405) confirms DNS + TLS + HTTP upstream reachability.
+	if resp.StatusCode >= http.StatusInternalServerError {
+		return false, resp.StatusCode, latency, "upstream_5xx"
+	}
+	return true, resp.StatusCode, latency, ""
+}
+
 func (transport *Transport) Forward(ctx context.Context, request domain.ProviderRequest, sink handlers.ProviderStreamCapabilities) (domain.ProviderResult, error) {
 	startedAt := time.Now()
 	finish := func(result domain.ProviderResult) domain.ProviderResult {

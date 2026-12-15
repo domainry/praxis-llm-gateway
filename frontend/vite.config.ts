@@ -12,7 +12,7 @@ export default defineConfig({
     lib: {
       entry: "src/index.tsx",
       formats: ["es"],
-      fileName: () => "praxis-llm-gateway-module.v0.2.7.js",
+      fileName: () => "praxis-llm-gateway-module.v0.2.8.js",
     },
     rollupOptions: { output: { inlineDynamicImports: true } },
   },

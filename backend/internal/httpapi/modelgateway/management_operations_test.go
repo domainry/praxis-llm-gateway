@@ -126,6 +126,7 @@ func (adapter managementOperationsTestAdapter) PublishRoute(
 		MaxOutputTokens: command.MaxOutputTokens, MaxRequestsPerMinute: command.MaxRequestsPerMinute,
 		MaxConcurrentInvocations:    command.MaxConcurrentInvocations,
 		MaxInvocationDurationMillis: command.MaxInvocationDurationMillis,
+		RoutingPolicy:               command.RoutingPolicy,
 	})
 }
 
@@ -138,6 +139,14 @@ func (adapter managementOperationsTestAdapter) DisableRoute(
 		MutationID: command.MutationID, RouteKey: command.RouteKey,
 		DisabledRouteRevision: command.DisabledRouteRevision, ExpectedRevision: command.ExpectedRevision,
 	})
+}
+
+func (adapter managementOperationsTestAdapter) ProbeRoute(
+	ctx context.Context,
+	principal domain.ManagementPrincipal,
+	routeKey string,
+) (domain.RouteProbeResult, error) {
+	return handlers.ProbeRoute(ctx, managementProbeRouteTestAdapter(adapter), principal, routeKey)
 }
 
 func (adapter managementOperationsTestAdapter) PublishConnectionRevision(ctx context.Context, connection domain.ProviderConnectionRevision, mutation domain.ConfigurationMutation, now time.Time) (bool, error) {
@@ -173,6 +182,28 @@ func (adapter managementDisableRouteTestAdapter) DisableRoute(ctx context.Contex
 }
 
 func (adapter managementDisableRouteTestAdapter) Now() time.Time { return adapter.clock.Now() }
+
+type managementProbeRouteTestAdapter managementOperationsTestAdapter
+
+func (adapter managementProbeRouteTestAdapter) LoadRouteForProbe(ctx context.Context, tenantID, routeKey string) (domain.RouteDecision, error) {
+	return domain.RouteDecision{
+		TenantID:           tenantID,
+		RouteKey:           routeKey,
+		RouteRevision:      "rev-1",
+		ConnectionKey:      "conn-1",
+		ConnectionRevision: "conn-rev-1",
+		Provider:           "openai",
+		Upstream:           "https://api.openai.com",
+		UpstreamModel:      "gpt-5",
+		Status:             "published",
+	}, nil
+}
+
+func (adapter managementProbeRouteTestAdapter) ProbeUpstream(ctx context.Context, upstream string) (bool, int, int64, string) {
+	return true, 200, 12, ""
+}
+
+func (adapter managementProbeRouteTestAdapter) Now() time.Time { return adapter.clock.Now() }
 
 func testHandlerRoutePageRequest(request RoutePageRequest) handlers.RoutePageRequest {
 	result := handlers.RoutePageRequest{Limit: request.Limit}

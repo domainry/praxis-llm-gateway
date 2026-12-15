@@ -5,6 +5,64 @@ export type PricingStatus = "published" | "retired";
 export type RouteStatus = "published" | "disabled";
 export type ModelProtocol = "openai_responses" | "openai_chat" | "anthropic_messages";
 export type AuthScheme = "bearer" | "x_api_key" | "custom_header";
+export type RoutingStrategy = "primary" | "weighted";
+export type OverrideScopeType = "organization" | "role" | "user";
+
+export interface RouteTargetConfig {
+  connectionKey: string;
+  connectionRevision: string;
+  pricingRevision: string;
+  protocol: ModelProtocol;
+  upstreamModel: string;
+  weight: number;
+}
+
+export interface RouteFallbackConfig {
+  connectionKey: string;
+  connectionRevision: string;
+  pricingRevision: string;
+  protocol: ModelProtocol;
+  upstreamModel: string;
+  onStatuses?: number[];
+  onTimeout?: boolean;
+}
+
+export interface RouteOverrideConfig {
+  scopeType: OverrideScopeType;
+  scopeId: string;
+  connectionKey: string;
+  connectionRevision: string;
+  pricingRevision: string;
+  protocol: ModelProtocol;
+  upstreamModel: string;
+}
+
+export interface RoutingPolicy {
+  strategy?: RoutingStrategy;
+  targets?: RouteTargetConfig[];
+  fallbacks?: RouteFallbackConfig[];
+  overrides?: RouteOverrideConfig[];
+}
+
+export interface RouteProbeTargetResult {
+  role: string;
+  connectionKey: string;
+  connectionRevision: string;
+  provider: string;
+  upstream: string;
+  upstreamModel: string;
+  reachable: boolean;
+  httpStatus: number;
+  latencyMs: number;
+  errorClass?: string;
+}
+
+export interface RouteProbeResult {
+  routeKey: string;
+  routeRevision: string;
+  checkedAt: string;
+  targets: RouteProbeTargetResult[];
+}
 
 export interface CatalogRoute {
   routeKey: string;
@@ -56,6 +114,7 @@ export interface ModelRoute {
   maxRequestsPerMinute: number;
   maxConcurrentInvocations: number;
   maxInvocationDurationMillis: number;
+  routingPolicy?: RoutingPolicy;
   status: RouteStatus;
   revision: number;
 }
@@ -146,6 +205,7 @@ export async function retirePricing(host: PraxisModelHost, value: PricingRevisio
 }
 
 export async function publishRoute(host: PraxisModelHost, input: PublishRouteInput, signal?: AbortSignal): Promise<ModelRoute> {
+  const wirePolicy = input.routingPolicy ? routingPolicyWire(input.routingPolicy, input.protocol) : undefined;
   const result = await mutation(host, `${basePath}/routes`, {
     route_key: input.routeKey,
     route_revision: input.routeRevision,
@@ -159,10 +219,40 @@ export async function publishRoute(host: PraxisModelHost, input: PublishRouteInp
     max_requests_per_minute: input.maxRequestsPerMinute,
     max_concurrent_invocations: input.maxConcurrentInvocations,
     max_invocation_duration_ms: input.maxInvocationDurationMillis,
+    ...(wirePolicy ? { routing_policy: wirePolicy } : {}),
   }, input.expectedRevision, signal, true);
   const route = parseRoute(result.body);
   if (route.revision !== result.revision) invalidResponse();
   return route;
+}
+
+export async function probeRoute(host: PraxisModelHost, routeKey: string, signal?: AbortSignal): Promise<RouteProbeResult> {
+  assertIdentifier(routeKey);
+  const response = await request(host, `${basePath}/routes/${encodeURIComponent(routeKey)}/probe`, { method: "GET", signal });
+  const value = await responseJSON(response);
+  if (!record(value) || typeof value.route_key !== "string" || typeof value.route_revision !== "string" || !Array.isArray(value.targets)) {
+    invalidResponse();
+  }
+  return {
+    routeKey: value.route_key,
+    routeRevision: value.route_revision,
+    checkedAt: typeof value.checked_at === "string" ? value.checked_at : "",
+    targets: value.targets.map((entry) => {
+      if (!record(entry)) invalidResponse();
+      return {
+        role: String(entry.role ?? "primary"),
+        connectionKey: String(entry.connection_key ?? ""),
+        connectionRevision: String(entry.connection_revision ?? ""),
+        provider: String(entry.provider ?? ""),
+        upstream: String(entry.upstream ?? ""),
+        upstreamModel: String(entry.upstream_model ?? ""),
+        reachable: Boolean(entry.reachable),
+        httpStatus: typeof entry.http_status === "number" ? entry.http_status : 0,
+        latencyMs: typeof entry.latency_ms === "number" ? entry.latency_ms : 0,
+        ...(typeof entry.error_class === "string" && entry.error_class ? { errorClass: entry.error_class } : {}),
+      };
+    }),
+  };
 }
 
 export async function disableRoute(host: PraxisModelHost, value: ModelRoute, disabledRouteRevision: string, signal?: AbortSignal): Promise<void> {
@@ -297,13 +387,16 @@ export function parsePricing(value: unknown): PricingRevision {
 }
 
 export function parseRoute(value: unknown): ModelRoute {
-  const keys = ["route_key", "route_revision", "connection_key", "connection_revision", "pricing_revision", "protocol", "upstream_model",
+  const baseKeys = ["route_key", "route_revision", "connection_key", "connection_revision", "pricing_revision", "protocol", "upstream_model",
     "max_request_bytes", "max_output_tokens", "max_requests_per_minute", "max_concurrent_invocations", "max_invocation_duration_ms", "status", "revision"];
-  if (!record(value) || !exactKeys(value, keys) ||
+  if (!record(value)) invalidResponse();
+  const keys = "routing_policy" in value ? [...baseKeys, "routing_policy"] : baseKeys;
+  if (!exactKeys(value, keys) ||
       ![value.route_key, value.route_revision, value.connection_key, value.connection_revision].every(validIdentifier) ||
       !validPricingIdentifier(value.pricing_revision) || !validProtocol(value.protocol) || !validText(value.upstream_model, 256) ||
-      !keys.slice(7, 12).every((key) => positiveInteger(value[key])) ||
+      !baseKeys.slice(7, 12).every((key) => positiveInteger(value[key])) ||
       (value.status !== "published" && value.status !== "disabled") || !positiveInteger(value.revision)) invalidResponse();
+  const routingPolicy = "routing_policy" in value ? parseRoutingPolicy(value.routing_policy) : undefined;
   return {
     routeKey: value.route_key as string,
     routeRevision: value.route_revision as string,
@@ -317,8 +410,94 @@ export function parseRoute(value: unknown): ModelRoute {
     maxRequestsPerMinute: value.max_requests_per_minute as number,
     maxConcurrentInvocations: value.max_concurrent_invocations as number,
     maxInvocationDurationMillis: value.max_invocation_duration_ms as number,
+    ...(routingPolicy ? { routingPolicy } : {}),
     status: value.status,
     revision: value.revision,
+  };
+}
+
+function parseRoutingPolicy(value: unknown): RoutingPolicy | undefined {
+  if (!record(value)) return undefined;
+  const policy: RoutingPolicy = {};
+  if (value.strategy === "primary" || value.strategy === "weighted") policy.strategy = value.strategy;
+  if (Array.isArray(value.targets) && value.targets.length > 0) {
+    policy.targets = value.targets.filter(record).map((t) => ({
+      connectionKey: String(t.connection_key ?? ""),
+      connectionRevision: String(t.connection_revision ?? ""),
+      pricingRevision: String(t.pricing_revision ?? ""),
+      protocol: validProtocol(t.protocol) ? t.protocol : "openai_responses",
+      upstreamModel: String(t.upstream_model ?? ""),
+      weight: typeof t.weight === "number" ? t.weight : 50,
+    }));
+  }
+  if (Array.isArray(value.fallbacks) && value.fallbacks.length > 0) {
+    policy.fallbacks = value.fallbacks.filter(record).map((fb) => ({
+      connectionKey: String(fb.connection_key ?? ""),
+      connectionRevision: String(fb.connection_revision ?? ""),
+      pricingRevision: String(fb.pricing_revision ?? ""),
+      protocol: validProtocol(fb.protocol) ? fb.protocol : "openai_responses",
+      upstreamModel: String(fb.upstream_model ?? ""),
+      ...(Array.isArray(fb.on_statuses) ? { onStatuses: fb.on_statuses.filter((s): s is number => typeof s === "number") } : {}),
+      ...(typeof fb.on_timeout === "boolean" ? { onTimeout: fb.on_timeout } : {}),
+    }));
+  }
+  if (Array.isArray(value.overrides) && value.overrides.length > 0) {
+    policy.overrides = value.overrides.filter(record).map((ov) => ({
+      scopeType: (ov.scope_type === "organization" || ov.scope_type === "role" || ov.scope_type === "user") ? ov.scope_type : "organization",
+      scopeId: String(ov.scope_id ?? ""),
+      connectionKey: String(ov.connection_key ?? ""),
+      connectionRevision: String(ov.connection_revision ?? ""),
+      pricingRevision: String(ov.pricing_revision ?? ""),
+      protocol: validProtocol(ov.protocol) ? ov.protocol : "openai_responses",
+      upstreamModel: String(ov.upstream_model ?? ""),
+    }));
+  }
+  if (!policy.strategy && !policy.targets?.length && !policy.fallbacks?.length && !policy.overrides?.length) return undefined;
+  return policy;
+}
+
+function routingPolicyWire(policy: RoutingPolicy, defaultProtocol: ModelProtocol): Record<string, unknown> | undefined {
+  const strategy = policy.strategy ?? "primary";
+  const targets = (policy.targets ?? []).filter((t) => t.connectionKey && t.connectionRevision && t.upstreamModel);
+  const fallbacks = (policy.fallbacks ?? []).filter((fb) => fb.connectionKey && fb.connectionRevision && fb.upstreamModel);
+  const overrides = (policy.overrides ?? []).filter((ov) => ov.scopeId && ov.connectionKey && ov.connectionRevision && ov.upstreamModel);
+  if (strategy === "primary" && targets.length === 0 && fallbacks.length === 0 && overrides.length === 0) {
+    return undefined;
+  }
+  return {
+    strategy,
+    ...(targets.length > 0 ? {
+      targets: targets.map((t) => ({
+        connection_key: t.connectionKey,
+        connection_revision: t.connectionRevision,
+        pricing_revision: t.pricingRevision,
+        protocol: t.protocol || defaultProtocol,
+        upstream_model: t.upstreamModel,
+        weight: t.weight,
+      })),
+    } : {}),
+    ...(fallbacks.length > 0 ? {
+      fallbacks: fallbacks.map((fb) => ({
+        connection_key: fb.connectionKey,
+        connection_revision: fb.connectionRevision,
+        pricing_revision: fb.pricingRevision,
+        protocol: fb.protocol || defaultProtocol,
+        upstream_model: fb.upstreamModel,
+        ...(fb.onStatuses?.length ? { on_statuses: fb.onStatuses } : {}),
+        ...(typeof fb.onTimeout === "boolean" ? { on_timeout: fb.onTimeout } : {}),
+      })),
+    } : {}),
+    ...(overrides.length > 0 ? {
+      overrides: overrides.map((ov) => ({
+        scope_type: ov.scopeType,
+        scope_id: ov.scopeId,
+        connection_key: ov.connectionKey,
+        connection_revision: ov.connectionRevision,
+        pricing_revision: ov.pricingRevision,
+        protocol: ov.protocol || defaultProtocol,
+        upstream_model: ov.upstreamModel,
+      })),
+    } : {}),
   };
 }
 

@@ -129,9 +129,11 @@ func Run(options Options) error {
 		return err
 	}
 	clock := systemClock{}
+	transport := modelgatewayruntime.NewTransport()
+	defer transport.CloseIdleConnections()
 	management, err := modelgatewayhttp.NewManagement(modelgatewayhttp.Dependencies{
 		Authenticator: identity.Authenticator(), Authorization: identity.Authorization(),
-		Operations: managementOperations{writer: writer, reader: reader, clock: clock},
+		Operations: managementOperations{writer: writer, reader: reader, prober: transport, clock: clock},
 		Auditor:    auditor, RateLimiter: rateLimiter, Clock: clock,
 		AllowedOrigins: origins, Development: identityConfig.Development,
 	})
@@ -225,8 +227,6 @@ func Run(options Options) error {
 	if err != nil {
 		return err
 	}
-	transport := modelgatewayruntime.NewTransport()
-	defer transport.CloseIdleConnections()
 	invocations := invocationOperations{
 		workspaces: workspaceClient, routes: routes, meter: modelgatewayruntime.Meter{}, contexts: contextClient,
 		usage: observedUsage, ledger: ledger, limiter: limiter, secrets: observedSecret, transport: transport, clock: clock,

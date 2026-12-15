@@ -340,7 +340,7 @@ func PricingRetireFingerprint(tenantID, pricingRevision string, expectedRevision
 }
 
 func RouteConfigurationFingerprint(route RouteDefinition, expectedRevision int64) string {
-	return ConfigurationFingerprint(
+	fields := []string{
 		OperationRoutePublish, route.TenantID, route.RouteKey, route.RouteRevision,
 		strconv.FormatInt(expectedRevision, 10), strconv.FormatInt(route.Revision, 10),
 		route.ConnectionKey, route.ConnectionRevision, route.PricingRevision, string(route.Protocol),
@@ -348,7 +348,11 @@ func RouteConfigurationFingerprint(route RouteDefinition, expectedRevision int64
 		strconv.FormatInt(route.MaxOutputTokens, 10), strconv.FormatInt(route.MaxRequestsPerMinute, 10),
 		strconv.FormatInt(route.MaxConcurrentInvocations, 10),
 		strconv.FormatInt(route.MaxInvocationDurationMillis, 10), route.Status,
-	)
+	}
+	if !route.RoutingPolicy.IsEmpty() {
+		fields = append(fields, route.RoutingPolicy.CanonicalJSON())
+	}
+	return ConfigurationFingerprint(fields...)
 }
 
 func RouteDisableFingerprint(tenantID, routeKey, disabledRouteRevision string, expectedRevision int64) string {
@@ -532,6 +536,7 @@ type RouteDefinition struct {
 	MaxRequestsPerMinute        int64
 	MaxConcurrentInvocations    int64
 	MaxInvocationDurationMillis int64
+	RoutingPolicy               RoutingPolicy
 	Status                      string
 	Revision                    int64
 }
@@ -594,6 +599,9 @@ func (route RouteDefinition) Validate() error {
 	if !route.hasValidUpstreamTarget() || !route.hasSupportedStatus() ||
 		!route.hasValidPayloadBounds() || !route.hasValidInvocationLimits() {
 		return ErrConfigurationInvalid
+	}
+	if err := route.RoutingPolicy.Validate(route.Protocol); err != nil {
+		return err
 	}
 	return nil
 }

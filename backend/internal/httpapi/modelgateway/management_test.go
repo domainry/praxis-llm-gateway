@@ -22,7 +22,7 @@ const managementTestOrigin = "https://console.example.com"
 
 func TestManagementEndpointPoliciesAreCompleteAndBearerOnly(t *testing.T) {
 	policies, err := buildEndpointPolicies([]string{managementTestOrigin})
-	if err != nil || len(policies) != 10 {
+	if err != nil || len(policies) != 11 {
 		t.Fatalf("endpoint policy count = %d error=%v", len(policies), err)
 	}
 	if err := validateEndpointPolicies(policies); err != nil {

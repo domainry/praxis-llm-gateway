@@ -196,6 +196,7 @@ type PublishRouteCommand struct {
 	MaxRequestsPerMinute        int64
 	MaxConcurrentInvocations    int64
 	MaxInvocationDurationMillis int64
+	RoutingPolicy               domain.RoutingPolicy
 }
 
 func normalizePublishRouteCommand(command PublishRouteCommand) PublishRouteCommand {
@@ -206,6 +207,9 @@ func normalizePublishRouteCommand(command PublishRouteCommand) PublishRouteComma
 	command.ConnectionRevision = strings.TrimSpace(command.ConnectionRevision)
 	command.PricingRevision = strings.TrimSpace(command.PricingRevision)
 	command.UpstreamModel = strings.TrimSpace(command.UpstreamModel)
+	if !command.RoutingPolicy.IsEmpty() {
+		command.RoutingPolicy = command.RoutingPolicy.Normalize(command.Protocol)
+	}
 	return command
 }
 
@@ -226,8 +230,10 @@ func PublishRoute(
 		MaxRequestBytes: command.MaxRequestBytes, MaxOutputTokens: command.MaxOutputTokens,
 		MaxRequestsPerMinute:        command.MaxRequestsPerMinute,
 		MaxConcurrentInvocations:    command.MaxConcurrentInvocations,
-		MaxInvocationDurationMillis: command.MaxInvocationDurationMillis, Status: "published",
-		Revision: command.ExpectedRevision + 1,
+		MaxInvocationDurationMillis: command.MaxInvocationDurationMillis,
+		RoutingPolicy:               command.RoutingPolicy,
+		Status:                      "published",
+		Revision:                    command.ExpectedRevision + 1,
 	}
 	if command.ExpectedRevision < 0 || command.ExpectedRevision == math.MaxInt64 || route.Validate() != nil {
 		return domain.RouteDefinition{}, false, domain.ErrConfigurationInvalid

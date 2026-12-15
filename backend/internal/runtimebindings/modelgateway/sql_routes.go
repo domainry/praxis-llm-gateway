@@ -95,6 +95,9 @@ func (resolver *SQLRouteResolver) Resolve(ctx context.Context, principal domain.
 	if _, err := netpolicy.ParseHTTPSOrigin(route.Upstream); err != nil {
 		return domain.RouteDecision{}, domain.ErrRouteUnavailable
 	}
+	if err := attachResolvedPolicy(ctx, resolver.database, resolver.renderer, &route); err != nil {
+		return domain.RouteDecision{}, domain.ErrRouteUnavailable
+	}
 	return route, nil
 }
 

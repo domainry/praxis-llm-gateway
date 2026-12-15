@@ -100,6 +100,7 @@ type PublishRouteCommand struct {
 	MaxRequestsPerMinute        int64
 	MaxConcurrentInvocations    int64
 	MaxInvocationDurationMillis int64
+	RoutingPolicy               domain.RoutingPolicy
 }
 
 type RevokeConnectionCommand struct {
@@ -127,4 +128,5 @@ type ManagementOperations interface {
 	RetirePricing(context.Context, domain.ManagementPrincipal, RetirePricingCommand) (int64, bool, error)
 	PublishRoute(context.Context, domain.ManagementPrincipal, PublishRouteCommand) (domain.RouteDefinition, bool, error)
 	DisableRoute(context.Context, domain.ManagementPrincipal, DisableRouteCommand) (int64, bool, error)
+	ProbeRoute(context.Context, domain.ManagementPrincipal, string) (domain.RouteProbeResult, error)
 }

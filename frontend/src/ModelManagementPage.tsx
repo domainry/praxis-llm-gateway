@@ -12,6 +12,7 @@ import {
   listConnections,
   listPricing,
   listRoutes,
+  probeRoute,
   publishConnection,
   publishPricing,
   publishRoute,
@@ -26,11 +27,18 @@ import {
   type CursorPage,
   type ModelProtocol,
   type ModelRoute,
+  type OverrideScopeType,
   type PricingRevision,
   type ProviderConnection,
   type PublishConnectionInput,
   type PublishPricingInput,
   type PublishRouteInput,
+  type RouteFallbackConfig,
+  type RouteOverrideConfig,
+  type RouteProbeResult,
+  type RouteTargetConfig,
+  type RoutingPolicy,
+  type RoutingStrategy,
 } from "./project-client";
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, Badge, Button, Dialog, DialogContent, Input, InspectorPane, RowActions, Select, TableLink, type RowActionItem } from "./components/ui";
 
@@ -65,7 +73,20 @@ export function ModelManagementPage({ host, area }: { host: PraxisModelHost; are
   }
   const [selected, setSelected] = useState<DisplayItem>();
   const [createOpen, setCreateOpen] = useState(false);
+  const [editingRoute, setEditingRoute] = useState<ModelRoute>();
   const [dangerTarget, setDangerTarget] = useState<DisplayItem>();
+  const [probeStates, setProbeStates] = useState<Record<string, { loading: boolean; result?: RouteProbeResult; error?: boolean }>>({});
+
+  async function runProbe(route: ModelRoute) {
+    setSelected({ kind: "routes", value: route });
+    setProbeStates((prev) => ({ ...prev, [route.routeKey]: { loading: true, result: prev[route.routeKey]?.result } }));
+    try {
+      const result = await probeRoute(host, route.routeKey);
+      setProbeStates((prev) => ({ ...prev, [route.routeKey]: { loading: false, result } }));
+    } catch {
+      setProbeStates((prev) => ({ ...prev, [route.routeKey]: { loading: false, error: true } }));
+    }
+  }
 
   useEffect(() => {
     const controller = new AbortController();
@@ -89,13 +110,17 @@ export function ModelManagementPage({ host, area }: { host: PraxisModelHost; are
   }, [query, state.items, status, protocol]);
   const protocols = Array.from(new Set(state.items.flatMap((item) => item.kind === "catalog" ? [item.value.protocol] : [])));
   const inactive = state.items.filter((item) => ["revoked", "retired", "disabled"].includes(itemStatus(item))).length;
-  const columns = useMemo(() => columnsFor(area, t, setSelected, setDangerTarget), [area, t]);
+  const columns = useMemo(
+    () => columnsFor(area, t, setSelected, setDangerTarget, (route) => { setEditingRoute(route); setCreateOpen(true); }, runProbe),
+    [area, t],
+  );
   const table = useReactTable({ data: filtered, columns, getCoreRowModel: getCoreRowModel() });
   const meta = areaMeta(area, t);
   const emptyLabel = { catalog: "emptyCatalog", connections: "emptyConnections", pricing: "emptyPricing", routes: "emptyRoutes" } as const;
 
   function completeMutation() {
     setCreateOpen(false);
+    setEditingRoute(undefined);
     setDangerTarget(undefined);
     setSelected(undefined);
     setReload((value) => value + 1);
@@ -122,7 +147,7 @@ export function ModelManagementPage({ host, area }: { host: PraxisModelHost; are
         </div>
         <p>{meta.description}</p>
       </div>
-      {meta.action ? <Button variant="primary" onClick={() => setCreateOpen(true)}><Plus size={16} aria-hidden="true" />{meta.action}</Button> : null}
+      {meta.action ? <Button variant="primary" onClick={() => { setEditingRoute(undefined); setCreateOpen(true); }}><Plus size={16} aria-hidden="true" />{meta.action}</Button> : null}
     </header>
 
     <section className="pm-workspace" data-area={area} aria-busy={loading}>
@@ -189,8 +214,23 @@ export function ModelManagementPage({ host, area }: { host: PraxisModelHost; are
       </footer>}
     </section>
 
-    <DetailsDrawer item={selected} t={t} onOpenChange={(open) => { if (!open) setSelected(undefined); }} onDanger={setDangerTarget} />
-    <CreateDialog area={area} open={createOpen} host={host} t={t} onOpenChange={setCreateOpen} onComplete={completeMutation} />
+    <DetailsDrawer
+      item={selected}
+      t={t}
+      probeState={selected?.kind === "routes" ? probeStates[selected.value.routeKey] : undefined}
+      onProbe={selected?.kind === "routes" ? () => void runProbe(selected.value) : undefined}
+      onOpenChange={(open) => { if (!open) setSelected(undefined); }}
+      onDanger={setDangerTarget}
+    />
+    <CreateDialog
+      area={area}
+      open={createOpen}
+      initialRoute={editingRoute}
+      host={host}
+      t={t}
+      onOpenChange={(open) => { setCreateOpen(open); if (!open) setEditingRoute(undefined); }}
+      onComplete={completeMutation}
+    />
     <DangerDialog target={dangerTarget} host={host} t={t} onOpenChange={(open) => { if (!open) setDangerTarget(undefined); }} onComplete={completeMutation} />
   </main>;
 }
@@ -234,7 +274,14 @@ function pricePerMillion(micros: number, t: Translator) {
   return t.number(units) + "." + fraction.padEnd(2, "0");
 }
 
-function columnsFor(area: ModelWorkArea, t: Translator, select: (value: DisplayItem) => void, onDanger: (value: DisplayItem) => void): ColumnDef<DisplayItem>[] {
+function columnsFor(
+  area: ModelWorkArea,
+  t: Translator,
+  select: (value: DisplayItem) => void,
+  onDanger: (value: DisplayItem) => void,
+  onEditRoute: (route: ModelRoute) => void,
+  onProbeRoute: (route: ModelRoute) => void,
+): ColumnDef<DisplayItem>[] {
   const open = (item: DisplayItem, label: string) => {
     const version = item.kind === "pricing" ? undefined : item.kind === "connections" ? item.value.connectionRevision : item.value.routeRevision;
     return <TableLink onClick={() => select(item)}>
@@ -252,7 +299,11 @@ function columnsFor(area: ModelWorkArea, t: Translator, select: (value: DisplayI
       } else if (item.kind === "pricing") {
         items.push({ key: "retire", label: t.text("retire"), variant: "danger", disabled: item.value.status !== "published", onClick: () => onDanger(item) });
       } else if (item.kind === "routes") {
-        items.push({ key: "disable", label: t.text("disable"), variant: "danger", disabled: item.value.status !== "published", onClick: () => onDanger(item) });
+        items.push(
+          { key: "probe", label: t.text("probeRoute"), disabled: item.value.status !== "published", onClick: () => onProbeRoute(item.value) },
+          { key: "edit", label: t.text("editRoute"), onClick: () => onEditRoute(item.value) },
+          { key: "disable", label: t.text("disable"), variant: "danger", disabled: item.value.status !== "published", onClick: () => onDanger(item) },
+        );
       }
       return <RowActions moreLabel={t.text("moreActions")} actions={items} />;
     },
@@ -283,28 +334,112 @@ function columnsFor(area: ModelWorkArea, t: Translator, select: (value: DisplayI
     { id: "route", header: t.text("routeKey"), cell: ({ row }) => open(row.original, row.original.kind === "routes" ? row.original.value.routeKey : "") },
     { id: "model", header: t.text("upstreamModel"), cell: ({ row }) => row.original.kind === "routes" ? <Code>{row.original.value.upstreamModel}</Code> : null },
     { id: "connection", header: t.text("connectionKey"), cell: ({ row }) => row.original.kind === "routes" ? <span className="pm-versioned">{row.original.value.connectionKey}<small>{row.original.value.connectionRevision}</small></span> : null },
-    { id: "pricing", header: t.text("pricingRevision"), cell: ({ row }) => row.original.kind === "routes" ? row.original.value.pricingRevision : null },
+    { id: "policy", header: t.text("routingPolicyColumn"), cell: ({ row }) => row.original.kind === "routes" ? <RoutingPolicyBadges policy={row.original.value.routingPolicy} t={t} /> : null },
     { id: "status", header: t.text("status"), cell: ({ row }) => row.original.kind === "routes" ? <StatusBadge status={row.original.value.status} t={t} /> : null },
     actionsColumn,
   ];
 }
 
-function DetailsDrawer({ item, t, onOpenChange, onDanger }: { item?: DisplayItem; t: Translator; onOpenChange(open: boolean): void; onDanger(item: DisplayItem): void }) {
+function RoutingPolicyBadges({ policy, t }: { policy?: RoutingPolicy; t: Translator }) {
+  const weightedCount = policy?.strategy === "weighted" ? (policy.targets?.length ?? 0) : 0;
+  const fallbackCount = policy?.fallbacks?.length ?? 0;
+  const overrideCount = policy?.overrides?.length ?? 0;
+  if (weightedCount === 0 && fallbackCount === 0 && overrideCount === 0) {
+    return <Badge tone="neutral">{t.text("routingDirectBadge")}</Badge>;
+  }
+  return <div className="pm-policy-badges">
+    {weightedCount > 0 ? <Badge tone="success">{t.text("routingWeightedBadge", { count: weightedCount })}</Badge> : null}
+    {fallbackCount > 0 ? <Badge tone="warning">{t.text("routingFallbackBadge", { count: fallbackCount })}</Badge> : null}
+    {overrideCount > 0 ? <Badge tone="neutral">{t.text("routingOverrideBadge", { count: overrideCount })}</Badge> : null}
+  </div>;
+}
+
+function DetailsDrawer({
+  item,
+  t,
+  probeState,
+  onProbe,
+  onOpenChange,
+  onDanger,
+}: {
+  item?: DisplayItem;
+  t: Translator;
+  probeState?: { loading: boolean; result?: RouteProbeResult; error?: boolean };
+  onProbe?: () => void;
+  onOpenChange(open: boolean): void;
+  onDanger(item: DisplayItem): void;
+}) {
   if (!item) return null;
   const facts = details(item, t);
   const canMutate = item.kind === "connections" ? item.value.status === "active" : item.kind === "pricing" ? item.value.status === "published" : item.kind === "routes" ? item.value.status === "published" : false;
+  const routePolicy = item.kind === "routes" ? item.value.routingPolicy : undefined;
   return <InspectorPane open title={itemTitle(item)} description={t.text("detailsDescription")} collapseLabel={t.text("collapse")} onClose={() => onOpenChange(false)}>
     <div className="pm-detail-status"><StatusBadge status={itemStatus(item)} t={t} /><span>{t.text("revision")}: {itemRevision(item)}</span></div>
+    {item.kind === "routes" && (probeState || onProbe) ? (
+      <section className="pm-probe-card">
+        <div className="pm-probe-card__head">
+          <strong>{t.text("probeResultTitle")}</strong>
+          {onProbe && item.value.status === "published" ? (
+            <Button variant="ghost" disabled={probeState?.loading} onClick={onProbe}>
+              {probeState?.loading ? t.text("probeRunning") : t.text("probeRetest")}
+            </Button>
+          ) : null}
+        </div>
+        {probeState?.loading ? <p className="pm-probe-card__note">{t.text("probeRunning")}</p> : null}
+        {probeState?.error ? <p className="pm-probe-card__error">{t.text("probeFailed")}</p> : null}
+        {probeState?.result ? (
+          <ul className="pm-probe-list">
+            {probeState.result.targets.map((target, idx) => (
+              <li key={`${target.role}-${target.connectionKey}-${idx}`} className="pm-probe-row">
+                <div className="pm-probe-row__main">
+                  <Badge tone={target.reachable ? "success" : "danger"}>{target.reachable ? t.text("probeReachable") : t.text("probeUnreachable")}</Badge>
+                  <Code>{target.connectionKey}@{target.connectionRevision}</Code>
+                  <span className="pm-probe-row__model">{target.upstreamModel}</span>
+                </div>
+                <div className="pm-probe-row__meta">
+                  <span>{target.latencyMs} ms</span>
+                  {target.httpStatus > 0 ? <span>HTTP {target.httpStatus}</span> : null}
+                  {target.errorClass ? <span>{target.errorClass}</span> : null}
+                </div>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+      </section>
+    ) : null}
+    {routePolicy && (routePolicy.targets?.length || routePolicy.fallbacks?.length || routePolicy.overrides?.length) ? (
+      <section className="pm-policy-detail">
+        <strong>{t.text("routingPolicyColumn")}</strong>
+        {routePolicy.strategy === "weighted" && routePolicy.targets?.length ? (
+          <div className="pm-policy-detail__group">
+            <span className="pm-policy-detail__label">{t.text("weightedTargetsGroup")}</span>
+            <ul>{routePolicy.targets.map((target, idx) => <li key={idx}><Code>{target.connectionKey}@{target.connectionRevision}</Code> → <Code>{target.upstreamModel}</Code> ({target.weight}%)</li>)}</ul>
+          </div>
+        ) : null}
+        {routePolicy.fallbacks?.length ? (
+          <div className="pm-policy-detail__group">
+            <span className="pm-policy-detail__label">{t.text("fallbackChainGroup")}</span>
+            <ol>{routePolicy.fallbacks.map((fb, idx) => <li key={idx}><Code>{fb.connectionKey}@{fb.connectionRevision}</Code> → <Code>{fb.upstreamModel}</Code></li>)}</ol>
+          </div>
+        ) : null}
+        {routePolicy.overrides?.length ? (
+          <div className="pm-policy-detail__group">
+            <span className="pm-policy-detail__label">{t.text("overridesGroup")}</span>
+            <ul>{routePolicy.overrides.map((ov, idx) => <li key={idx}><Badge tone="neutral">{ov.scopeType}:{ov.scopeId}</Badge> → <Code>{ov.connectionKey}@{ov.connectionRevision}</Code> / <Code>{ov.upstreamModel}</Code></li>)}</ul>
+          </div>
+        ) : null}
+      </section>
+    ) : null}
     <dl className="pm-detail-grid">{facts.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
     {canMutate ? <div className="pm-drawer-actions"><Button variant="danger" onClick={() => onDanger(item)}>{dangerLabel(item, t)}</Button></div> : null}
   </InspectorPane>;
 }
 
-function CreateDialog({ area, open, host, t, onOpenChange, onComplete }: { area: ModelWorkArea; open: boolean; host: PraxisModelHost; t: Translator; onOpenChange(open: boolean): void; onComplete(): void }) {
+function CreateDialog({ area, open, initialRoute, host, t, onOpenChange, onComplete }: { area: ModelWorkArea; open: boolean; initialRoute?: ModelRoute; host: PraxisModelHost; t: Translator; onOpenChange(open: boolean): void; onComplete(): void }) {
   if (area === "catalog") return null;
   if (area === "connections") return <ConnectionDialog open={open} host={host} t={t} onOpenChange={onOpenChange} onComplete={onComplete} />;
   if (area === "pricing") return <PricingDialog open={open} host={host} t={t} onOpenChange={onOpenChange} onComplete={onComplete} />;
-  return <RouteDialog open={open} host={host} t={t} onOpenChange={onOpenChange} onComplete={onComplete} />;
+  return <RouteDialog open={open} initialRoute={initialRoute} host={host} t={t} onOpenChange={onOpenChange} onComplete={onComplete} />;
 }
 
 function ConnectionDialog({ open, host, t, onOpenChange, onComplete }: DialogProps) {
@@ -390,56 +525,267 @@ function PricingDialog({ open, host, t, onOpenChange, onComplete }: DialogProps)
   </DialogContent></Dialog>;
 }
 
-function RouteDialog({ open, host, t, onOpenChange, onComplete }: DialogProps) {
-  const empty: PublishRouteInput = {
-    routeKey: "", routeRevision: "", connectionKey: "", connectionRevision: "", pricingRevision: "", protocol: "openai_responses",
-    upstreamModel: "", maxRequestBytes: 1048576, maxOutputTokens: 4096, maxRequestsPerMinute: 60,
-    maxConcurrentInvocations: 4, maxInvocationDurationMillis: 60000, expectedRevision: 0,
+function autoRouteRevision(nextRevision: number): string {
+  return `rev-v${nextRevision}-${Date.now().toString(36).slice(-4)}`;
+}
+
+function RouteDialog({ open, initialRoute, host, t, onOpenChange, onComplete }: DialogProps & { initialRoute?: ModelRoute }) {
+  const makeInitial = (source?: ModelRoute): PublishRouteInput => {
+    if (source) {
+      const { status: _status, revision, routingPolicy, ...settings } = source;
+      return {
+        ...settings,
+        routeRevision: autoRouteRevision(revision + 1),
+        expectedRevision: revision,
+        routingPolicy: routingPolicy ? {
+          strategy: routingPolicy.strategy ?? "primary",
+          targets: routingPolicy.targets ? [...routingPolicy.targets] : [],
+          fallbacks: routingPolicy.fallbacks ? [...routingPolicy.fallbacks] : [],
+          overrides: routingPolicy.overrides ? [...routingPolicy.overrides] : [],
+        } : { strategy: "primary", targets: [], fallbacks: [], overrides: [] },
+      };
+    }
+    return {
+      routeKey: "", routeRevision: autoRouteRevision(1), connectionKey: "", connectionRevision: "", pricingRevision: "", protocol: "openai_responses",
+      upstreamModel: "", maxRequestBytes: 1048576, maxOutputTokens: 4096, maxRequestsPerMinute: 60,
+      maxConcurrentInvocations: 4, maxInvocationDurationMillis: 60000, expectedRevision: 0,
+      routingPolicy: { strategy: "primary", targets: [], fallbacks: [], overrides: [] },
+    };
   };
-  const [fields, setFields] = useState<PublishRouteInput>(empty);
+  const [fields, setFields] = useState<PublishRouteInput>(() => makeInitial(initialRoute));
   const templates = useRef(new Map<string, ModelRoute>());
   const mutation = useMutation();
-  useEffect(() => { if (!open) { setFields(empty); mutation.reset(); } }, [open]);
+  useEffect(() => {
+    if (open) {
+      setFields(makeInitial(initialRoute));
+      mutation.reset();
+    } else {
+      mutation.reset();
+    }
+  }, [open, initialRoute]);
   const update = <K extends keyof PublishRouteInput>(key: K, value: PublishRouteInput[K]) => setFields((current) => ({ ...current, [key]: value }));
+  const policy: RoutingPolicy = fields.routingPolicy ?? { strategy: "primary", targets: [], fallbacks: [], overrides: [] };
+  const updatePolicy = (patch: Partial<RoutingPolicy>) => setFields((current) => ({ ...current, routingPolicy: { ...(current.routingPolicy ?? { strategy: "primary" }), ...patch } }));
+
+  function addWeightedTarget() {
+    const next: RouteTargetConfig = {
+      connectionKey: fields.connectionKey,
+      connectionRevision: fields.connectionRevision,
+      pricingRevision: fields.pricingRevision,
+      protocol: fields.protocol,
+      upstreamModel: fields.upstreamModel,
+      weight: (policy.targets?.length ?? 0) === 0 ? 80 : 20,
+    };
+    updatePolicy({ strategy: "weighted", targets: [...(policy.targets ?? []), next] });
+  }
+
+  function updateWeightedTarget(idx: number, patch: Partial<RouteTargetConfig>) {
+    updatePolicy({ targets: (policy.targets ?? []).map((item, i) => (i === idx ? { ...item, ...patch } : item)) });
+  }
+
+  function removeWeightedTarget(idx: number) {
+    const list = (policy.targets ?? []).filter((_, i) => i !== idx);
+    updatePolicy({ targets: list });
+  }
+
+  function addFallback() {
+    const next: RouteFallbackConfig = {
+      connectionKey: "",
+      connectionRevision: "",
+      pricingRevision: fields.pricingRevision,
+      protocol: fields.protocol,
+      upstreamModel: fields.upstreamModel,
+      onStatuses: [429, 500, 502, 503, 504],
+      onTimeout: true,
+    };
+    updatePolicy({ fallbacks: [...(policy.fallbacks ?? []), next] });
+  }
+
+  function updateFallback(idx: number, patch: Partial<RouteFallbackConfig>) {
+    updatePolicy({ fallbacks: (policy.fallbacks ?? []).map((item, i) => (i === idx ? { ...item, ...patch } : item)) });
+  }
+
+  function removeFallback(idx: number) {
+    updatePolicy({ fallbacks: (policy.fallbacks ?? []).filter((_, i) => i !== idx) });
+  }
+
+  function addOverride() {
+    const next: RouteOverrideConfig = {
+      scopeType: "organization",
+      scopeId: "",
+      connectionKey: fields.connectionKey,
+      connectionRevision: fields.connectionRevision,
+      pricingRevision: fields.pricingRevision,
+      protocol: fields.protocol,
+      upstreamModel: fields.upstreamModel,
+    };
+    updatePolicy({ overrides: [...(policy.overrides ?? []), next] });
+  }
+
+  function updateOverride(idx: number, patch: Partial<RouteOverrideConfig>) {
+    updatePolicy({ overrides: (policy.overrides ?? []).map((item, i) => (i === idx ? { ...item, ...patch } : item)) });
+  }
+
+  function removeOverride(idx: number) {
+    updatePolicy({ overrides: (policy.overrides ?? []).filter((_, i) => i !== idx) });
+  }
+
   async function submit(event: React.FormEvent) {
     event.preventDefault();
-    const identifiers = [fields.routeKey, fields.routeRevision, fields.connectionKey, fields.connectionRevision];
+    const effectiveRevision = fields.routeRevision.trim() || autoRouteRevision(fields.expectedRevision + 1);
+    const identifiers = [fields.routeKey, effectiveRevision, fields.connectionKey, fields.connectionRevision];
     const valid = identifiers.every(validIdentifier) && validPricingIdentifier(fields.pricingRevision) && validModel(fields.upstreamModel) &&
       fields.maxRequestBytes > 0 && fields.maxRequestBytes <= 16 * 1024 * 1024 && fields.maxOutputTokens > 0 &&
       fields.maxRequestsPerMinute > 0 && fields.maxRequestsPerMinute <= 100000 && fields.maxConcurrentInvocations > 0 && fields.maxConcurrentInvocations <= 1000 &&
       fields.maxInvocationDurationMillis >= 1000 && fields.maxInvocationDurationMillis <= 300000 && nonNegativeInteger(fields.expectedRevision);
     if (!valid) { mutation.markInvalid(); return; }
-    await mutation.run(() => publishRoute(host, fields), onComplete);
+    await mutation.run(() => publishRoute(host, { ...fields, routeRevision: effectiveRevision }), onComplete);
   }
-  return <Dialog open={open} onOpenChange={(next) => { if (!mutation.loading) onOpenChange(next); }}><DialogContent title={t.text("routeDialogTitle")} description={t.text("routeDialogDescription")} closeLabel={t.text("close")}>
+
+  const totalWeight = (policy.targets ?? []).reduce((sum, item) => sum + (Number.isFinite(item.weight) ? item.weight : 0), 0);
+
+  return <Dialog open={open} onOpenChange={(next) => { if (!mutation.loading) onOpenChange(next); }}><DialogContent title={initialRoute ? t.text("routeEditDialogTitle") : t.text("routeDialogTitle")} description={t.text("routeDialogDescription")} closeLabel={t.text("close")}>
     <form className="pm-form" onSubmit={submit}>
       <div className="pm-form-grid">
-        <Field label={t.text("routeKey")}><praxis-choice config={{ label: t.text("routeKey"), value: fields.routeKey, required: true, custom: true,
+        <Field label={t.text("routeKey")}>{initialRoute ? <Input value={fields.routeKey} readOnly /> : <praxis-choice config={{ label: t.text("routeKey"), value: fields.routeKey, required: true, custom: true,
           load: signal => routeTemplates(host, templates.current, signal), onPick: (routeKey, item) => {
             const source = item && templates.current.get(item.value);
             if (!source) {
-              setFields(current => ({ ...current, routeKey, expectedRevision: 0 }));
+              setFields(current => ({ ...current, routeKey, expectedRevision: 0, routeRevision: autoRouteRevision(1) }));
               return;
             }
-            const { status: _status, revision, ...settings } = source;
-            setFields({ ...settings, routeRevision: "", expectedRevision: revision });
-          } }} /></Field>
-        <Field label={t.text("routeRevision")}><Input value={fields.routeRevision} onChange={(event) => update("routeRevision", event.target.value)} required /></Field>
+            setFields(makeInitial(source));
+          } }} />}</Field>
+        <Field label={t.text("protocol")}><Select value={fields.protocol} onChange={(event) => update("protocol", event.target.value as ModelProtocol)} options={[{ value: "openai_responses", label: "OpenAI Responses" }, { value: "openai_chat", label: "OpenAI Chat" }, { value: "anthropic_messages", label: "Anthropic Messages" }]} /></Field>
         <h3>{t.text("targetGroup")}</h3>
         <Field label={t.text("connectionKey")}>{host.hasCapability(modelCapabilities.connections) ? <praxis-choice config={{
           label: t.text("connectionKey"), displayValue: fields.connectionKey, value: fields.connectionKey ? fields.connectionKey + "@" + fields.connectionRevision : "", required: true,
           load: signal => provideChoices(host, "connections", signal), onPick: (_, item) => setFields(current => ({ ...current,
-            connectionKey: item?.meta?.connectionKey ?? "", connectionRevision: item?.meta?.connectionRevision ?? "", upstreamModel: "" })) }} /> :
+            connectionKey: item?.meta?.connectionKey ?? "", connectionRevision: item?.meta?.connectionRevision ?? "" })) }} /> :
           <Input value={fields.connectionKey} onChange={event => setFields({ ...fields, connectionKey: event.target.value, connectionRevision: "" })} required />}</Field>
         <Field label={t.text("connectionRevision")}><Input value={fields.connectionRevision} readOnly={host.hasCapability(modelCapabilities.connections)} onChange={event => update("connectionRevision", event.target.value)} required /></Field>
         <Field label={t.text("pricingRevision")}>{host.hasCapability(modelCapabilities.pricing) ? <praxis-choice config={{
           label: t.text("pricingRevision"), value: fields.pricingRevision, required: true,
           load: signal => provideChoices(host, "pricing", signal), onPick: value => update("pricingRevision", value) }} /> : <Input value={fields.pricingRevision} onChange={(event) => update("pricingRevision", event.target.value)} required />}</Field>
-        <Field label={t.text("protocol")}><Select value={fields.protocol} onChange={(event) => update("protocol", event.target.value as ModelProtocol)} options={[{ value: "openai_responses", label: "OpenAI Responses" }, { value: "openai_chat", label: "OpenAI Chat" }, { value: "anthropic_messages", label: "Anthropic Messages" }]} /></Field>
         <Field label={t.text("upstreamModel")}><praxis-choice config={{ label: t.text("upstreamModel"), value: fields.upstreamModel, required: true, custom: true,
           load: host.hasCapability(modelCapabilities.catalog) ? signal => provideChoices(host, "models", signal) : undefined,
           onPick: value => update("upstreamModel", value) }} /></Field>
-        <NumberField label={t.text("expectedRevision")} value={fields.expectedRevision} onChange={(value) => update("expectedRevision", value)} />
+
+        <h3>{t.text("routingPolicyColumn")}</h3>
+        <Field label={t.text("routingStrategy")}>
+          <Select
+            value={policy.strategy ?? "primary"}
+            onChange={(event) => {
+              const nextStrategy = event.target.value as RoutingStrategy;
+              if (nextStrategy === "weighted" && (policy.targets?.length ?? 0) === 0 && fields.connectionKey) {
+                updatePolicy({
+                  strategy: "weighted",
+                  targets: [{
+                    connectionKey: fields.connectionKey,
+                    connectionRevision: fields.connectionRevision,
+                    pricingRevision: fields.pricingRevision,
+                    protocol: fields.protocol,
+                    upstreamModel: fields.upstreamModel,
+                    weight: 100,
+                  }],
+                });
+              } else {
+                updatePolicy({ strategy: nextStrategy });
+              }
+            }}
+            options={[
+              { value: "primary", label: t.text("strategyPrimary") },
+              { value: "weighted", label: t.text("strategyWeighted") },
+            ]}
+          />
+        </Field>
+        <Field label={t.text("routeRevision")}><Input value={fields.routeRevision} onChange={(event) => update("routeRevision", event.target.value)} required /></Field>
+
+        {policy.strategy === "weighted" ? (
+          <div className="pm-policy-section">
+            <div className="pm-policy-section__head">
+              <strong>{t.text("weightedTargetsGroup")} ({totalWeight}%)</strong>
+              <Button type="button" variant="ghost" onClick={addWeightedTarget}><Plus size={14} aria-hidden="true" />{t.text("addWeightedTarget")}</Button>
+            </div>
+            {(policy.targets ?? []).map((target, idx) => (
+              <div key={idx} className="pm-policy-item">
+                <div className="pm-policy-item__grid">
+                  <Field label={t.text("connectionKey")}>{host.hasCapability(modelCapabilities.connections) ? <praxis-choice config={{
+                    label: t.text("connectionKey"), displayValue: target.connectionKey, value: target.connectionKey ? `${target.connectionKey}@${target.connectionRevision}` : "",
+                    load: signal => provideChoices(host, "connections", signal),
+                    onPick: (_, item) => updateWeightedTarget(idx, { connectionKey: item?.meta?.connectionKey ?? "", connectionRevision: item?.meta?.connectionRevision ?? "" }),
+                  }} /> : <Input value={target.connectionKey} onChange={(e) => updateWeightedTarget(idx, { connectionKey: e.target.value })} />}</Field>
+                  <Field label={t.text("pricingRevision")}>{host.hasCapability(modelCapabilities.pricing) ? <praxis-choice config={{
+                    label: t.text("pricingRevision"), value: target.pricingRevision,
+                    load: signal => provideChoices(host, "pricing", signal),
+                    onPick: value => updateWeightedTarget(idx, { pricingRevision: value }),
+                  }} /> : <Input value={target.pricingRevision} onChange={(e) => updateWeightedTarget(idx, { pricingRevision: e.target.value })} />}</Field>
+                  <Field label={t.text("upstreamModel")}><Input value={target.upstreamModel} onChange={(e) => updateWeightedTarget(idx, { upstreamModel: e.target.value })} /></Field>
+                  <NumberField label={t.text("weightPercent")} value={target.weight} onChange={(w) => updateWeightedTarget(idx, { weight: w })} min={1} />
+                </div>
+                <Button type="button" variant="ghost" onClick={() => removeWeightedTarget(idx)}>{t.text("removeItem")}</Button>
+              </div>
+            ))}
+          </div>
+        ) : null}
+
+        <div className="pm-policy-section">
+          <div className="pm-policy-section__head">
+            <span className="praxis-title">
+              <strong>{t.text("fallbackChainGroup")}</strong>
+              <praxis-tip label={t.text("fallbackChainGroup")} text={t.text("fallbackHint")} />
+            </span>
+            <Button type="button" variant="ghost" onClick={addFallback}><Plus size={14} aria-hidden="true" />{t.text("addFallbackTarget")}</Button>
+          </div>
+          {(policy.fallbacks ?? []).map((fb, idx) => (
+            <div key={idx} className="pm-policy-item">
+              <div className="pm-policy-item__grid">
+                <Field label={t.text("connectionKey")}>{host.hasCapability(modelCapabilities.connections) ? <praxis-choice config={{
+                  label: t.text("connectionKey"), displayValue: fb.connectionKey, value: fb.connectionKey ? `${fb.connectionKey}@${fb.connectionRevision}` : "",
+                  load: signal => provideChoices(host, "connections", signal),
+                  onPick: (_, item) => updateFallback(idx, { connectionKey: item?.meta?.connectionKey ?? "", connectionRevision: item?.meta?.connectionRevision ?? "" }),
+                }} /> : <Input value={fb.connectionKey} onChange={(e) => updateFallback(idx, { connectionKey: e.target.value })} />}</Field>
+                <Field label={t.text("pricingRevision")}>{host.hasCapability(modelCapabilities.pricing) ? <praxis-choice config={{
+                  label: t.text("pricingRevision"), value: fb.pricingRevision,
+                  load: signal => provideChoices(host, "pricing", signal),
+                  onPick: value => updateFallback(idx, { pricingRevision: value }),
+                }} /> : <Input value={fb.pricingRevision} onChange={(e) => updateFallback(idx, { pricingRevision: e.target.value })} />}</Field>
+                <Field label={t.text("upstreamModel")}><Input value={fb.upstreamModel} onChange={(e) => updateFallback(idx, { upstreamModel: e.target.value })} /></Field>
+                <Field label={t.text("retryStatuses")}><Input value={(fb.onStatuses ?? [429, 500, 502, 503, 504]).join(",")} onChange={(e) => updateFallback(idx, { onStatuses: e.target.value.split(",").map((s) => Number(s.trim())).filter((n) => Number.isInteger(n) && n >= 400 && n <= 599) })} /></Field>
+              </div>
+              <div className="pm-policy-item__foot">
+                <label className="pm-checkbox"><input type="checkbox" checked={fb.onTimeout !== false} onChange={(e) => updateFallback(idx, { onTimeout: e.target.checked })} /><span>{t.text("retryOnTimeout")}</span></label>
+                <Button type="button" variant="ghost" onClick={() => removeFallback(idx)}>{t.text("removeItem")}</Button>
+              </div>
+            </div>
+          ))}
+        </div>
+
+        <div className="pm-policy-section">
+          <div className="pm-policy-section__head">
+            <span className="praxis-title">
+              <strong>{t.text("overridesGroup")}</strong>
+              <praxis-tip label={t.text("overridesGroup")} text={t.text("overrideHint")} />
+            </span>
+            <Button type="button" variant="ghost" onClick={addOverride}><Plus size={14} aria-hidden="true" />{t.text("addOverrideTarget")}</Button>
+          </div>
+          {(policy.overrides ?? []).map((ov, idx) => (
+            <div key={idx} className="pm-policy-item">
+              <div className="pm-policy-item__grid">
+                <Field label={t.text("scopeType")}><Select value={ov.scopeType} onChange={(e) => updateOverride(idx, { scopeType: e.target.value as OverrideScopeType })} options={[{ value: "organization", label: t.text("scopeOrganization") }, { value: "role", label: t.text("scopeRole") }, { value: "user", label: t.text("scopeUser") }]} /></Field>
+                <Field label={t.text("scopeId")}><Input value={ov.scopeId} onChange={(e) => updateOverride(idx, { scopeId: e.target.value })} placeholder="org-rd / role-admin / user-1" /></Field>
+                <Field label={t.text("connectionKey")}>{host.hasCapability(modelCapabilities.connections) ? <praxis-choice config={{
+                  label: t.text("connectionKey"), displayValue: ov.connectionKey, value: ov.connectionKey ? `${ov.connectionKey}@${ov.connectionRevision}` : "",
+                  load: signal => provideChoices(host, "connections", signal),
+                  onPick: (_, item) => updateOverride(idx, { connectionKey: item?.meta?.connectionKey ?? "", connectionRevision: item?.meta?.connectionRevision ?? "" }),
+                }} /> : <Input value={ov.connectionKey} onChange={(e) => updateOverride(idx, { connectionKey: e.target.value })} />}</Field>
+                <Field label={t.text("upstreamModel")}><Input value={ov.upstreamModel} onChange={(e) => updateOverride(idx, { upstreamModel: e.target.value })} /></Field>
+              </div>
+              <Button type="button" variant="ghost" onClick={() => removeOverride(idx)}>{t.text("removeItem")}</Button>
+            </div>
+          ))}
+        </div>
+
         <h3>{t.text("limitsGroup")}</h3>
         <NumberField label={t.text("maxRequestBytes")} value={fields.maxRequestBytes} onChange={(value) => update("maxRequestBytes", value)} min={1} />
         <NumberField label={t.text("maxOutputTokens")} value={fields.maxOutputTokens} onChange={(value) => update("maxOutputTokens", value)} min={1} />
@@ -455,7 +801,12 @@ function RouteDialog({ open, host, t, onOpenChange, onComplete }: DialogProps) {
 function DangerDialog({ target, host, t, onOpenChange, onComplete }: { target?: DisplayItem; host: PraxisModelHost; t: Translator; onOpenChange(open: boolean): void; onComplete(): void }) {
   const mutation = useMutation();
   const [disabledRevision, setDisabledRevision] = useState("");
-  useEffect(() => { if (!target) { setDisabledRevision(""); mutation.reset(); } }, [target]);
+  useEffect(() => {
+    if (!target) { setDisabledRevision(""); mutation.reset(); return; }
+    if (target.kind === "routes") {
+      setDisabledRevision(`${target.value.routeRevision}-off-${Date.now().toString(36).slice(-4)}`);
+    }
+  }, [target]);
   if (!target || target.kind === "catalog") return null;
   const current = target;
   const copy = dangerCopy(current, t);

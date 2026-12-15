@@ -23,6 +23,11 @@ type configurationReader interface {
 	handlers.ListConnectionRevisionsCapabilities
 	handlers.ListPricingRevisionsCapabilities
 	handlers.ListRoutesCapabilities
+	LoadRouteForProbe(context.Context, string, string) (domain.RouteDecision, error)
+}
+
+type upstreamProber interface {
+	ProbeUpstream(context.Context, string) (bool, int, int64, string)
 }
 
 type systemClock struct{}
@@ -32,6 +37,7 @@ func (systemClock) Now() time.Time { return time.Now().UTC() }
 type managementOperations struct {
 	writer configurationWriter
 	reader configurationReader
+	prober upstreamProber
 	clock  timeSource
 }
 
@@ -148,6 +154,7 @@ func (operations managementOperations) PublishRoute(
 		MaxOutputTokens: command.MaxOutputTokens, MaxRequestsPerMinute: command.MaxRequestsPerMinute,
 		MaxConcurrentInvocations:    command.MaxConcurrentInvocations,
 		MaxInvocationDurationMillis: command.MaxInvocationDurationMillis,
+		RoutingPolicy:               command.RoutingPolicy,
 	})
 }
 
@@ -160,6 +167,14 @@ func (operations managementOperations) DisableRoute(
 		MutationID: command.MutationID, RouteKey: command.RouteKey,
 		DisabledRouteRevision: command.DisabledRouteRevision, ExpectedRevision: command.ExpectedRevision,
 	})
+}
+
+func (operations managementOperations) ProbeRoute(
+	ctx context.Context,
+	principal domain.ManagementPrincipal,
+	routeKey string,
+) (domain.RouteProbeResult, error) {
+	return handlers.ProbeRoute(ctx, probeRouteCapabilitiesAdapter{reader: operations.reader, prober: operations.prober, clock: operations.clock}, principal, routeKey)
 }
 
 func (operations managementOperations) PublishConnectionRevision(
@@ -239,6 +254,30 @@ func (adapter disableRouteCapabilitiesAdapter) DisableRoute(
 }
 
 func (adapter disableRouteCapabilitiesAdapter) Now() time.Time {
+	return adapter.clock.Now()
+}
+
+type probeRouteCapabilitiesAdapter struct {
+	reader configurationReader
+	prober upstreamProber
+	clock  timeSource
+}
+
+func (adapter probeRouteCapabilitiesAdapter) LoadRouteForProbe(ctx context.Context, tenantID, routeKey string) (domain.RouteDecision, error) {
+	if adapter.reader == nil {
+		return domain.RouteDecision{}, domain.ErrConfigurationUnavailable
+	}
+	return adapter.reader.LoadRouteForProbe(ctx, tenantID, routeKey)
+}
+
+func (adapter probeRouteCapabilitiesAdapter) ProbeUpstream(ctx context.Context, upstream string) (bool, int, int64, string) {
+	if adapter.prober == nil {
+		return false, 0, 0, "transport_unavailable"
+	}
+	return adapter.prober.ProbeUpstream(ctx, upstream)
+}
+
+func (adapter probeRouteCapabilitiesAdapter) Now() time.Time {
 	return adapter.clock.Now()
 }
 

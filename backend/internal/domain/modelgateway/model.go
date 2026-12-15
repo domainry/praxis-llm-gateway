@@ -102,6 +102,10 @@ type RouteDecision struct {
 	MaxRequestsPerMinute        int64
 	MaxConcurrentInvocations    int64
 	MaxInvocationDurationMillis int64
+	RoutingPolicy               RoutingPolicy
+	ResolvedTargets             []ResolvedRouteTarget
+	ResolvedFallbacks           []ResolvedRouteTarget
+	ResolvedOverrides           []ResolvedRouteOverride
 	Status                      string
 }
 
