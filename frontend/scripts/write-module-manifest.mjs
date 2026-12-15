@@ -5,8 +5,8 @@ import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const output = resolve(root, "../backend/internal/httpapi/frontendmodule/assets");
-const entry = "/praxis/modules/praxis-llm-gateway/0.2.8/praxis-llm-gateway-module.v0.2.8.js";
-const asset = await readFile(resolve(output, "praxis-llm-gateway-module.v0.2.8.js"));
+const entry = "/praxis/modules/praxis-llm-gateway/0.2.9/praxis-llm-gateway-module.v0.2.9.js";
+const asset = await readFile(resolve(output, "praxis-llm-gateway-module.v0.2.9.js"));
 const digest = createHash("sha256").update(asset).digest();
 
 const definitions = [
@@ -19,7 +19,7 @@ const manifest = {
   schema: "praxis-console-source-module-v1",
   module_key: "praxis-llm-gateway",
   owner_service: "praxis-llm-gateway",
-  version: "0.2.8",
+  version: "0.2.9",
   shell_contract_version: "praxis-console-shell-v1",
   frontend_entry: entry,
   content_digest_sha256: digest.toString("hex"),

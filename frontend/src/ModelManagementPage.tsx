@@ -144,9 +144,8 @@ export function ModelManagementPage({ host, area }: { host: PraxisModelHost; are
       <div className="pm-title-block">
         <div className="praxis-title">
           <h1>{meta.title}</h1>
-          <praxis-tip label={meta.boundaryTitle} text={meta.boundaryDescription} />
+          <praxis-tip label={meta.title || meta.boundaryTitle} text={[meta.description, meta.boundaryDescription].filter(Boolean).join("\n\n")} />
         </div>
-        <p>{meta.description}</p>
       </div>
       {meta.action ? <Button variant="primary" onClick={() => { setEditingRoute(undefined); setCreateOpen(true); }}><Plus size={16} aria-hidden="true" />{meta.action}</Button> : null}
     </header>
