@@ -106,10 +106,10 @@ func validateDescriptor(value descriptor, asset []byte) error {
 	definitions := []struct {
 		path, export, capability, key, english, chinese, japanese string
 	}{
-		{"/models/catalog", "mountPraxisModelCatalogModule", "model.catalog.read", "model-catalog", "Models", "模型", "モデル"},
-		{"/models/connections", "mountPraxisModelConnectionsModule", "model.connection.manage", "model-connections", "Connections", "连接", "接続"},
-		{"/models/pricing", "mountPraxisModelPricingModule", "model.pricing.manage", "model-pricing", "Pricing", "定价", "料金"},
-		{"/models/routes", "mountPraxisModelRoutesModule", "model.route.manage", "model-routes", "Routes", "路由", "ルート"},
+		{"/models/catalog", "mountPraxisModelCatalogModule", "model.catalog.read", "model-catalog", "Models", "模型目录", "モデル"},
+		{"/models/connections", "mountPraxisModelConnectionsModule", "model.connection.manage", "model-connections", "Connections", "供应商连接", "接続"},
+		{"/models/pricing", "mountPraxisModelPricingModule", "model.pricing.manage", "model-pricing", "Pricing", "模型定价", "料金"},
+		{"/models/routes", "mountPraxisModelRoutesModule", "model.route.manage", "model-routes", "Routes", "模型路由", "ルート"},
 	}
 	if value.Schema != "praxis-console-source-module-v1" || value.ModuleKey != "praxis-llm-gateway" || value.OwnerService != "praxis-llm-gateway" ||
 		value.Version != "0.2.7" || value.ShellContractVersion != "praxis-console-shell-v1" || value.FrontendEntry != assetPath ||
