@@ -61,6 +61,7 @@ func TestCatalogQueryRequiresReadCapabilityAndRejectsCrossTenantResults(t *testi
 	stub := &configurationQueryStub{catalog: []domain.CatalogRoute{{
 		TenantID: "tenant-a", RouteKey: "primary", RouteRevision: "route-1",
 		Protocol: domain.ProtocolOpenAIResponses, Model: "gpt-5", MaxOutputTokens: 4096,
+		AccessRules: []domain.ModelAccessRule{{Effect: "allow", ScopeType: "all", Status: "active"}},
 	}}}
 	principal := domain.CatalogPrincipal{
 		TenantID: "tenant-a", SubjectID: "user-a", AuthorizationRevision: "revision-a",

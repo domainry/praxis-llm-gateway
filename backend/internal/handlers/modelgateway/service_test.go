@@ -573,6 +573,9 @@ func validRoute() domain.RouteDecision {
 		MaxRequestBytes: 1024 * 1024, MaxOutputTokens: 4096,
 		MaxRequestsPerMinute: 60, MaxConcurrentInvocations: 4, MaxInvocationDurationMillis: int64(time.Minute / time.Millisecond),
 		Status: "published",
+		RoutingPolicy: domain.RoutingPolicy{
+			AccessRules: []domain.ModelAccessRule{{Effect: "allow", ScopeType: "all", Status: "active"}},
+		},
 	}
 }
 

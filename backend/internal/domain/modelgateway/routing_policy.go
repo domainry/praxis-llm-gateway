@@ -302,19 +302,17 @@ func (policy RoutingPolicy) Validate(routeProtocol Protocol) error {
 }
 
 // EvaluateModelAccess enforces M01 + A02 per-model authorization rules.
-// Explicit deny always overrides allow; when rules are configured, unmatched subjects are denied by default.
+// Strict default-deny: explicit deny always overrides allow; empty rules or all-disabled rules deny access.
 func EvaluateModelAccessRules(rules []ModelAccessRule, subject ModelSubjectContext, nowMs int64) (bool, string) {
 	if len(rules) == 0 {
-		return true, "enterprise_default_allow"
+		return false, "default_deny_no_access_rules"
 	}
 	matchedAllow := false
-	hasActiveRule := false
 	for _, rule := range rules {
 		status := strings.TrimSpace(rule.Status)
 		if status != "" && status != "active" {
 			continue
 		}
-		hasActiveRule = true
 		if rule.ValidFromMs > 0 && nowMs < rule.ValidFromMs {
 			continue
 		}
@@ -344,9 +342,6 @@ func EvaluateModelAccessRules(rules []ModelAccessRule, subject ModelSubjectConte
 		if rule.Effect == "allow" {
 			matchedAllow = true
 		}
-	}
-	if !hasActiveRule {
-		return true, "no_active_access_rules"
 	}
 	if matchedAllow {
 		return true, "model_allow_rule_matched"
