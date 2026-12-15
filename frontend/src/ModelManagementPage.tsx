@@ -373,17 +373,32 @@ function DetailsDrawer({
   const facts = details(item, t);
   const canMutate = item.kind === "connections" ? item.value.status === "active" : item.kind === "pricing" ? item.value.status === "published" : item.kind === "routes" ? item.value.status === "published" : false;
   const routePolicy = item.kind === "routes" ? item.value.routingPolicy : undefined;
+  const [copiedCurl, setCopiedCurl] = useState(false);
+  const copyRouteCurl = () => {
+    if (item.kind !== "routes") return;
+    const origin = typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:31800";
+    const snippet = `curl -X POST "${origin}/api/llm/routes/${item.value.routeKey}/v1/chat/completions" \\\n  -H "Authorization: Bearer <YOUR_TOKEN>" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model":"${item.value.upstreamModel}","messages":[{"role":"user","content":"Hello"}]}'`;
+    void navigator.clipboard?.writeText(snippet).then(() => {
+      setCopiedCurl(true);
+      window.setTimeout(() => setCopiedCurl(false), 1800);
+    });
+  };
   return <InspectorPane open title={itemTitle(item)} description={t.text("detailsDescription")} collapseLabel={t.text("collapse")} onClose={() => onOpenChange(false)}>
     <div className="pm-detail-status"><StatusBadge status={itemStatus(item)} t={t} /><span>{t.text("revision")}: {itemRevision(item)}</span></div>
     {item.kind === "routes" && (probeState || onProbe) ? (
       <section className="pm-probe-card">
         <div className="pm-probe-card__head">
           <strong>{t.text("probeResultTitle")}</strong>
-          {onProbe && item.value.status === "published" ? (
-            <Button variant="ghost" disabled={probeState?.loading} onClick={onProbe}>
-              {probeState?.loading ? t.text("probeRunning") : t.text("probeRetest")}
+          <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+            <Button variant="ghost" type="button" onClick={copyRouteCurl}>
+              {copiedCurl ? "已复制 cURL" : "复制 cURL"}
             </Button>
-          ) : null}
+            {onProbe && item.value.status === "published" ? (
+              <Button variant="ghost" disabled={probeState?.loading} onClick={onProbe}>
+                {probeState?.loading ? t.text("probeRunning") : t.text("probeRetest")}
+              </Button>
+            ) : null}
+          </div>
         </div>
         {probeState?.loading ? <p className="pm-probe-card__note">{t.text("probeRunning")}</p> : null}
         {probeState?.error ? <p className="pm-probe-card__error">{t.text("probeFailed")}</p> : null}
@@ -746,8 +761,28 @@ function RouteDialog({ open, initialRoute, host, t, onOpenChange, onComplete }: 
 
   const totalWeight = (policy.targets ?? []).reduce((sum, item) => sum + (Number.isFinite(item.weight) ? item.weight : 0), 0);
 
+  const quickRoutePresets: Array<{ label: string; routeKey: string; protocol: ModelProtocol; upstreamModel: string }> = [
+    { label: "GPT-4.1", routeKey: "gpt-4-1", protocol: "openai_chat", upstreamModel: "gpt-4.1" },
+    { label: "GPT-4o", routeKey: "gpt-4o", protocol: "openai_chat", upstreamModel: "gpt-4o" },
+    { label: "Claude Sonnet 4", routeKey: "claude-sonnet-4", protocol: "anthropic_messages", upstreamModel: "claude-sonnet-4-20250514" },
+    { label: "Gemini 2.5 Pro", routeKey: "gemini-2-5-pro", protocol: "google_generate_content", upstreamModel: "gemini-2.5-pro" },
+    { label: "Gemini 2.5 Flash", routeKey: "gemini-2-5-flash", protocol: "google_generate_content", upstreamModel: "gemini-2.5-flash" },
+    { label: "DeepSeek-V3", routeKey: "deepseek-v3", protocol: "openai_chat", upstreamModel: "deepseek-chat" },
+    { label: "Qwen-Max", routeKey: "qwen-max", protocol: "openai_chat", upstreamModel: "qwen-max" },
+  ];
+
   return <Dialog open={open} onOpenChange={(next) => { if (!mutation.loading) onOpenChange(next); }}><DialogContent title={initialRoute ? t.text("routeEditDialogTitle") : t.text("routeDialogTitle")} description={t.text("routeDialogDescription")} closeLabel={t.text("close")}>
     <form className="pm-form" onSubmit={submit}>
+      {!initialRoute ? (
+        <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", alignItems: "center", marginBottom: "8px" }}>
+          <span style={{ fontSize: "12px", color: "#64748b" }}>快速模型预设：</span>
+          {quickRoutePresets.map((preset) => (
+            <Button key={preset.routeKey} type="button" variant="ghost" onClick={() => setFields((cur) => ({ ...cur, routeKey: preset.routeKey, protocol: preset.protocol, upstreamModel: preset.upstreamModel }))}>
+              {preset.label}
+            </Button>
+          ))}
+        </div>
+      ) : null}
       <div className="pm-form-grid">
         <Field label={t.text("routeKey")}>{initialRoute ? <Input value={fields.routeKey} readOnly /> : <praxis-choice config={{ label: t.text("routeKey"), value: fields.routeKey, required: true, custom: true,
           load: signal => routeTemplates(host, templates.current, signal), onPick: (routeKey, item) => {

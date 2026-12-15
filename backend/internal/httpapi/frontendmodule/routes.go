@@ -18,13 +18,13 @@ import (
 )
 
 const (
-	ModuleBasePath = "/praxis/modules/praxis-llm-gateway/0.2.10"
+	ModuleBasePath = "/praxis/modules/praxis-llm-gateway/0.2.11"
 	manifestPath   = ModuleBasePath + "/module.json"
-	assetName      = "praxis-llm-gateway-module.v0.2.10.js"
+	assetName      = "praxis-llm-gateway-module.v0.2.11.js"
 	assetPath      = ModuleBasePath + "/" + assetName
 )
 
-//go:embed assets/module.json assets/praxis-llm-gateway-module.v0.2.10.js
+//go:embed assets/module.json assets/praxis-llm-gateway-module.v0.2.11.js
 var distribution embed.FS
 
 type descriptor struct {
@@ -112,7 +112,7 @@ func validateDescriptor(value descriptor, asset []byte) error {
 		{"/models/routes", "mountPraxisModelRoutesModule", "model.route.manage", "model-routes", "Routes", "模型路由", "ルート"},
 	}
 	if value.Schema != "praxis-console-source-module-v1" || value.ModuleKey != "praxis-llm-gateway" || value.OwnerService != "praxis-llm-gateway" ||
-		value.Version != "0.2.10" || value.ShellContractVersion != "praxis-console-shell-v1" || value.FrontendEntry != assetPath ||
+		value.Version != "0.2.11" || value.ShellContractVersion != "praxis-console-shell-v1" || value.FrontendEntry != assetPath ||
 		value.MinimumConsoleVersion != "0.1.0" || len(value.Routes) != len(definitions) || len(value.Navigation) != len(definitions) {
 		return errors.New("Praxis Model frontend descriptor contract is invalid")
 	}
