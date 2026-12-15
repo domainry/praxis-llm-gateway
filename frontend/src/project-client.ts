@@ -86,20 +86,20 @@ const forbiddenAuthenticationHeaders = new Set([
 const protocols = new Set<ModelProtocol>(["openai_responses", "openai_chat", "anthropic_messages"]);
 const authSchemes = new Set<AuthScheme>(["bearer", "x_api_key", "custom_header"]);
 
-export function listCatalog(host: PraxisModelHost, cursor?: string, signal?: AbortSignal): Promise<CursorPage<CatalogRoute>> {
-  return list(host, `${basePath}/catalog`, cursor, parseCatalogRoute, signal);
+export function listCatalog(host: PraxisModelHost, cursor?: string, signal?: AbortSignal, limit = 20): Promise<CursorPage<CatalogRoute>> {
+  return list(host, `${basePath}/catalog`, cursor, parseCatalogRoute, signal, limit);
 }
 
-export function listConnections(host: PraxisModelHost, cursor?: string, signal?: AbortSignal): Promise<CursorPage<ProviderConnection>> {
-  return list(host, `${basePath}/connections`, cursor, parseConnection, signal);
+export function listConnections(host: PraxisModelHost, cursor?: string, signal?: AbortSignal, limit = 20): Promise<CursorPage<ProviderConnection>> {
+  return list(host, `${basePath}/connections`, cursor, parseConnection, signal, limit);
 }
 
-export function listPricing(host: PraxisModelHost, cursor?: string, signal?: AbortSignal): Promise<CursorPage<PricingRevision>> {
-  return list(host, `${basePath}/pricing-revisions`, cursor, parsePricing, signal);
+export function listPricing(host: PraxisModelHost, cursor?: string, signal?: AbortSignal, limit = 20): Promise<CursorPage<PricingRevision>> {
+  return list(host, `${basePath}/pricing-revisions`, cursor, parsePricing, signal, limit);
 }
 
-export function listRoutes(host: PraxisModelHost, cursor?: string, signal?: AbortSignal): Promise<CursorPage<ModelRoute>> {
-  return list(host, `${basePath}/routes`, cursor, parseRoute, signal);
+export function listRoutes(host: PraxisModelHost, cursor?: string, signal?: AbortSignal, limit = 20): Promise<CursorPage<ModelRoute>> {
+  return list(host, `${basePath}/routes`, cursor, parseRoute, signal, limit);
 }
 
 export async function publishConnection(host: PraxisModelHost, input: PublishConnectionInput, signal?: AbortSignal): Promise<ProviderConnection> {
@@ -180,8 +180,10 @@ async function list<T>(
   cursor: string | undefined,
   parseItem: (value: unknown) => T,
   signal?: AbortSignal,
+  limit = 20,
 ): Promise<CursorPage<T>> {
-  const query = new URLSearchParams({ limit: "50" });
+  if (!positiveInteger(limit) || limit > 100) throw new ApiFailure(400, "invalid_request");
+  const query = new URLSearchParams({ limit: String(limit) });
   if (cursor !== undefined) {
     if (!cursorPattern.test(cursor)) throw new ApiFailure(400, "invalid_request");
     query.set("cursor", cursor);
@@ -189,7 +191,7 @@ async function list<T>(
   const response = await request(host, `${path}?${query.toString()}`, { method: "GET", signal });
   const value = await responseJSON(response);
   if (!record(value) || !(exactKeys(value, ["items"]) || exactKeys(value, ["items", "next_cursor"])) ||
-      !Array.isArray(value.items) || value.items.length > 50 ||
+      !Array.isArray(value.items) || value.items.length > 100 ||
       ("next_cursor" in value && (typeof value.next_cursor !== "string" || !cursorPattern.test(value.next_cursor)))) invalidResponse();
   return {
     items: value.items.map(parseItem),

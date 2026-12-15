@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"mime"
 	"net"
 	"net/http"
 	"net/netip"
@@ -154,8 +153,7 @@ func (client *ControlWorkspaceClient) Authorize(
 		return domain.ErrForbidden
 	}
 	defer clear(content)
-	mediaType, parameters, mediaErr := mime.ParseMediaType(response.Header.Get("Content-Type"))
-	if mediaErr != nil || mediaType != "application/json" || len(parameters) != 0 || rejectDuplicateJSONNames(content) != nil {
+	if !exactJSONContentType(response.Header.Get("Content-Type")) || rejectDuplicateJSONNames(content) != nil {
 		return domain.ErrForbidden
 	}
 	var result controlWorkspaceResponse

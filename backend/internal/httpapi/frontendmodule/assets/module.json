@@ -2,11 +2,11 @@
   "schema": "praxis-console-source-module-v1",
   "module_key": "praxis-llm-gateway",
   "owner_service": "praxis-llm-gateway",
-  "version": "0.2.0",
+  "version": "0.2.7",
   "shell_contract_version": "praxis-console-shell-v1",
-  "frontend_entry": "/praxis/modules/praxis-llm-gateway/0.2.0/praxis-llm-gateway-module.v0.2.0.js",
-  "content_digest_sha256": "1b1b7b030addfb695b4fc3506d1c5dae351daed56d8afaf14ab7adf914b9e00a",
-  "integrity": "sha256-Gxt7Awrd+2lbT8NQbRxdrjUdrtVtivrxSret+RS54Ao=",
+  "frontend_entry": "/praxis/modules/praxis-llm-gateway/0.2.7/praxis-llm-gateway-module.v0.2.7.js",
+  "content_digest_sha256": "ae615431a19952f1eac99ce4e297ecd75dcb2c5b29381b6e4bf305c40653ea73",
+  "integrity": "sha256-rmFUMaGZUvHqyZzk4pfs113LLFspOBtuS/MFxAZT6nM=",
   "routes": [
     {
       "path": "/models/catalog",
@@ -45,7 +45,7 @@
       "icon": "bot",
       "labels": {
         "en-US": "Models",
-        "zh-CN": "模型",
+        "zh-CN": "模型目录",
         "ja-JP": "モデル"
       },
       "required_capabilities": [
@@ -59,7 +59,7 @@
       "icon": "bot",
       "labels": {
         "en-US": "Connections",
-        "zh-CN": "连接",
+        "zh-CN": "供应商连接",
         "ja-JP": "接続"
       },
       "required_capabilities": [
@@ -73,7 +73,7 @@
       "icon": "bot",
       "labels": {
         "en-US": "Pricing",
-        "zh-CN": "定价",
+        "zh-CN": "模型定价",
         "ja-JP": "料金"
       },
       "required_capabilities": [
@@ -87,7 +87,7 @@
       "icon": "bot",
       "labels": {
         "en-US": "Routes",
-        "zh-CN": "路由",
+        "zh-CN": "模型路由",
         "ja-JP": "ルート"
       },
       "required_capabilities": [

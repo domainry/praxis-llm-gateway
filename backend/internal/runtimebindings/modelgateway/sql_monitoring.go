@@ -128,9 +128,9 @@ func (source *SQLMonitoringSource) settlementQueue(ctx context.Context, tenantID
 	cutoff := observedAt.Add(-monitoringdomain.ObservationWindow).UnixMilli()
 	window := query.NewSelectBuilder(source.renderer, settlementOutboxTable).
 		Projections(
-			query.ProjectAs(query.Coalesce(query.Sum(query.CaseWhen(query.And(query.GreaterThanOrEqual("created_at_ms", cutoff), query.LessThanOrEqual("created_at_ms", observedAt.UnixMilli())), 1).Else(0)), query.Value(0)), "arrivals"),
-			query.ProjectAs(query.Coalesce(query.Sum(query.CaseWhen(query.And(query.Equal("state", outboxStateSettled), query.GreaterThanOrEqual("updated_at_ms", cutoff), query.LessThanOrEqual("updated_at_ms", observedAt.UnixMilli())), 1).Else(0)), query.Value(0)), "settled"),
-			query.ProjectAs(query.Coalesce(query.Sum(query.CaseWhen(query.And(query.Equal("state", outboxStateFailed), query.GreaterThanOrEqual("updated_at_ms", cutoff), query.LessThanOrEqual("updated_at_ms", observedAt.UnixMilli())), 1).Else(0)), query.Value(0)), "failed"),
+			query.ProjectAs(query.Count(query.CaseWhen(query.And(query.GreaterThanOrEqual("created_at_ms", cutoff), query.LessThanOrEqual("created_at_ms", observedAt.UnixMilli())), query.Column("created_at_ms"))), "arrivals"),
+			query.ProjectAs(query.Count(query.CaseWhen(query.And(query.Equal("state", outboxStateSettled), query.GreaterThanOrEqual("updated_at_ms", cutoff), query.LessThanOrEqual("updated_at_ms", observedAt.UnixMilli())), query.Column("updated_at_ms"))), "settled"),
+			query.ProjectAs(query.Count(query.CaseWhen(query.And(query.Equal("state", outboxStateFailed), query.GreaterThanOrEqual("updated_at_ms", cutoff), query.LessThanOrEqual("updated_at_ms", observedAt.UnixMilli())), query.Column("updated_at_ms"))), "failed"),
 		)
 	if tenantID != "" {
 		window.Where(query.Equal("tenant_id", tenantID))
@@ -152,10 +152,10 @@ func (source *SQLMonitoringSource) invocationOutcomes(ctx context.Context, tenan
 	providerGood := query.And(providerReached, query.GreaterThanOrEqual("http_status", 200), query.LessThan("http_status", 300))
 	builder := query.NewSelectBuilder(source.renderer, invocationCompletionTable).
 		Projections(
-			query.ProjectAs(query.Coalesce(query.Sum(query.CaseWhen(providerReached, 1).Else(0)), query.Value(0)), "provider_total"),
-			query.ProjectAs(query.Coalesce(query.Sum(query.CaseWhen(providerGood, 1).Else(0)), query.Value(0)), "provider_good"),
+			query.ProjectAs(query.Count(query.CaseWhen(providerReached, query.Column("reached_provider"))), "provider_total"),
+			query.ProjectAs(query.Count(query.CaseWhen(providerGood, query.Column("reached_provider"))), "provider_good"),
 			query.ProjectAs(query.CountAll(), "model_total"),
-			query.ProjectAs(query.Coalesce(query.Sum(query.CaseWhen(query.Equal("outcome", "success"), 1).Else(0)), query.Value(0)), "model_good"),
+			query.ProjectAs(query.Count(query.CaseWhen(query.Equal("outcome", "success"), query.Column("outcome"))), "model_good"),
 		).
 		Where(monitoringScope(tenantID, query.GreaterThanOrEqual("occurred_at_ms", cutoff), query.LessThanOrEqual("occurred_at_ms", observedAt.UnixMilli())))
 	statement, arguments, err := builder.Build()

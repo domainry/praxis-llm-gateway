@@ -369,7 +369,10 @@ func validLowerHexDigest(value string) bool {
 
 func exactJSONContentType(value string) bool {
 	mediaType, parameters, err := mime.ParseMediaType(value)
-	return err == nil && strings.EqualFold(mediaType, "application/json") && len(parameters) == 0
+	if err != nil || !strings.EqualFold(mediaType, "application/json") {
+		return false
+	}
+	return len(parameters) == 0 || (len(parameters) == 1 && strings.EqualFold(parameters["charset"], "utf-8"))
 }
 
 func decodeUsageResponse(content []byte, target any) error {

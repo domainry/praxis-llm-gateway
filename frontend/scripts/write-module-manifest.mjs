@@ -5,21 +5,21 @@ import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const output = resolve(root, "../backend/internal/httpapi/frontendmodule/assets");
-const entry = "/praxis/modules/praxis-llm-gateway/0.2.0/praxis-llm-gateway-module.v0.2.0.js";
-const asset = await readFile(resolve(output, "praxis-llm-gateway-module.v0.2.0.js"));
+const entry = "/praxis/modules/praxis-llm-gateway/0.2.7/praxis-llm-gateway-module.v0.2.7.js";
+const asset = await readFile(resolve(output, "praxis-llm-gateway-module.v0.2.7.js"));
 const digest = createHash("sha256").update(asset).digest();
 
 const definitions = [
-  ["catalog", "/models/catalog", "mountPraxisModelCatalogModule", "model.catalog.read", "Models", "模型", "モデル"],
-  ["connections", "/models/connections", "mountPraxisModelConnectionsModule", "model.connection.manage", "Connections", "连接", "接続"],
-  ["pricing", "/models/pricing", "mountPraxisModelPricingModule", "model.pricing.manage", "Pricing", "定价", "料金"],
-  ["routes", "/models/routes", "mountPraxisModelRoutesModule", "model.route.manage", "Routes", "路由", "ルート"],
+  ["catalog", "/models/catalog", "mountPraxisModelCatalogModule", "model.catalog.read", "Models", "模型目录", "モデル"],
+  ["connections", "/models/connections", "mountPraxisModelConnectionsModule", "model.connection.manage", "Connections", "供应商连接", "接続"],
+  ["pricing", "/models/pricing", "mountPraxisModelPricingModule", "model.pricing.manage", "Pricing", "模型定价", "料金"],
+  ["routes", "/models/routes", "mountPraxisModelRoutesModule", "model.route.manage", "Routes", "模型路由", "ルート"],
 ];
 const manifest = {
   schema: "praxis-console-source-module-v1",
   module_key: "praxis-llm-gateway",
   owner_service: "praxis-llm-gateway",
-  version: "0.2.0",
+  version: "0.2.7",
   shell_contract_version: "praxis-console-shell-v1",
   frontend_entry: entry,
   content_digest_sha256: digest.toString("hex"),

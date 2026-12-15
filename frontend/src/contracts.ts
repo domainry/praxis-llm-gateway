@@ -17,6 +17,7 @@ export interface BrokerRequest {
 }
 
 export interface PraxisModelHost {
+  choices?: Partial<Record<"modelSecrets" | "modelGrants", import("./choice").ChoiceSource>>;
   locale: string;
   hasCapability(capability: string): boolean;
   request(input: BrokerRequest): Promise<Response>;

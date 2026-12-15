@@ -1,5 +1,7 @@
+import { provideChoices, routeTemplates } from "./choices";
+import { modelCapabilities } from "./contracts";
 import { type ColumnDef, flexRender, getCoreRowModel, useReactTable } from "@tanstack/react-table";
-import { ArrowLeft, ArrowRight, Bot, Cable, CircleDollarSign, GitBranch, Plus, Search, ShieldCheck } from "lucide-react";
+import { ArrowLeft, ArrowRight, Plus, Search } from "lucide-react";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import type { ModelWorkArea, PraxisModelHost } from "./contracts";
 import { translator, type Translator } from "./i18n";
@@ -30,7 +32,7 @@ import {
   type PublishPricingInput,
   type PublishRouteInput,
 } from "./project-client";
-import { AlertDialog, AlertDialogCancel, AlertDialogContent, Badge, Button, Dialog, DialogContent, Input, Select, TableLink } from "./components/ui";
+import { AlertDialog, AlertDialogCancel, AlertDialogContent, Badge, Button, Dialog, DialogContent, Input, InspectorPane, RowActions, Select, TableLink, type RowActionItem } from "./components/ui";
 
 type DisplayItem =
   | { kind: "catalog"; value: CatalogRoute }
@@ -51,8 +53,16 @@ export function ModelManagementPage({ host, area }: { host: PraxisModelHost; are
   const [reload, setReload] = useState(0);
   const [page, setPage] = useState(0);
   const [cursors, setCursors] = useState<string[]>([""]);
+  const [pageSize, setPageSize] = useState(20);
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("");
+  const [protocol, setProtocol] = useState("");
+  const hasFilters = Boolean(query.trim() || status || protocol);
+  function clearFilters() {
+    setQuery("");
+    setStatus("");
+    setProtocol("");
+  }
   const [selected, setSelected] = useState<DisplayItem>();
   const [createOpen, setCreateOpen] = useState(false);
   const [dangerTarget, setDangerTarget] = useState<DisplayItem>();
@@ -61,31 +71,40 @@ export function ModelManagementPage({ host, area }: { host: PraxisModelHost; are
     const controller = new AbortController();
     setLoading(true);
     setFailure(false);
-    void loadArea(host, area, cursors[page] || undefined, controller.signal)
+    void loadArea(host, area, cursors[page] || undefined, controller.signal, pageSize)
       .then((value) => { if (!controller.signal.aborted) setState(value); })
       .catch(() => { if (!controller.signal.aborted) setFailure(true); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [host, area, page, cursors, reload]);
+  }, [host, area, page, cursors, pageSize, reload]);
 
   const filtered = useMemo(() => {
     const normalized = query.trim().toLowerCase();
     return state.items.filter((item) => {
       const matchesQuery = normalized === "" || searchable(item).includes(normalized);
       const matchesStatus = status === "" || itemStatus(item) === status;
-      return matchesQuery && matchesStatus;
+      const matchesProtocol = !protocol || (item.kind === "catalog" && item.value.protocol === protocol);
+      return matchesQuery && matchesStatus && matchesProtocol;
     });
-  }, [query, state.items, status]);
+  }, [query, state.items, status, protocol]);
+  const protocols = Array.from(new Set(state.items.flatMap((item) => item.kind === "catalog" ? [item.value.protocol] : [])));
   const inactive = state.items.filter((item) => ["revoked", "retired", "disabled"].includes(itemStatus(item))).length;
-  const columns = useMemo(() => columnsFor(area, t, setSelected), [area, t]);
+  const columns = useMemo(() => columnsFor(area, t, setSelected, setDangerTarget), [area, t]);
   const table = useReactTable({ data: filtered, columns, getCoreRowModel: getCoreRowModel() });
   const meta = areaMeta(area, t);
+  const emptyLabel = { catalog: "emptyCatalog", connections: "emptyConnections", pricing: "emptyPricing", routes: "emptyRoutes" } as const;
 
   function completeMutation() {
     setCreateOpen(false);
     setDangerTarget(undefined);
     setSelected(undefined);
     setReload((value) => value + 1);
+  }
+
+  function changePageSize(nextSize: number) {
+    setPageSize(nextSize);
+    setPage(0);
+    setCursors([""]);
   }
 
   function nextPage() {
@@ -97,30 +116,30 @@ export function ModelManagementPage({ host, area }: { host: PraxisModelHost; are
   return <main className="pm-page">
     <header className="pm-page-header">
       <div className="pm-title-block">
-        <span className="pm-eyebrow">{t.text("eyebrow")}</span>
-        <h1>{meta.title}</h1>
+        <div className="praxis-title">
+          <h1>{meta.title}</h1>
+          <praxis-tip label={meta.boundaryTitle} text={meta.boundaryDescription} />
+        </div>
         <p>{meta.description}</p>
       </div>
       {meta.action ? <Button variant="primary" onClick={() => setCreateOpen(true)}><Plus size={16} aria-hidden="true" />{meta.action}</Button> : null}
     </header>
 
-    <section className="pm-boundary" aria-label={meta.boundaryTitle}>
-      <span className="pm-boundary-icon">{meta.icon}</span>
-      <div><strong>{meta.boundaryTitle}</strong><p>{meta.boundaryDescription}</p></div>
-    </section>
-
-    <section className="pm-workspace">
-      <div className="pm-summary" aria-label={t.text("total")}>
+    <section className="pm-workspace" data-area={area} aria-busy={loading}>
+      {!failure && !loading && area !== "catalog" && <div className="pm-summary" aria-label={t.text("total")}>
         <Summary label={t.text("total")} value={state.items.length} />
-        <Summary label={t.text("published")} value={state.items.length - inactive} tone="success" />
-        <Summary label={t.text("inactive")} value={inactive} tone={inactive > 0 ? "warning" : undefined} />
-      </div>
+        <Summary label={t.text(area === "connections" ? "active" : "published")} value={state.items.length - inactive} tone="success" />
+        <Summary label={t.text(area === "connections" ? "revoked" : area === "pricing" ? "retired" : "disabled")} value={inactive} tone={inactive > 0 ? "warning" : undefined} />
+      </div>}
       <div className="pm-toolbar">
         <label className="pm-search">
           <span className="pm-sr-only">{t.text("search")}</span>
           <Search size={16} aria-hidden="true" />
-          <Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={meta.searchPlaceholder} />
+          <Input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder={meta.searchPlaceholder} />
         </label>
+        {area === "catalog" && <Select aria-label={t.text("protocol")} value={protocol}
+          onChange={(event) => setProtocol(event.target.value)}
+          options={[{ value: "", label: t.text("allProtocols") }, ...protocols.map((value) => ({ value, label: protocolLabel(value) }))]} />}
         {area !== "catalog" ? (
           <Select
             aria-label={t.text("status")}
@@ -132,26 +151,42 @@ export function ModelManagementPage({ host, area }: { host: PraxisModelHost; are
             ]}
           />
         ) : null}
+        {hasFilters && filtered.length > 0 && <Button variant="ghost" onClick={clearFilters}>{t.text("filterReset")}</Button>}
+        {hasFilters && !loading && !failure && <span role="status" className="pm-count">{t.text("matching", { count: filtered.length })}</span>}
       </div>
 
-      <div className="pm-table-shell">
+      <div className="pm-table-shell" data-praxis-records>
         <table>
-          <thead>{table.getHeaderGroups().map((group) => <tr key={group.id}>{group.headers.map((header) => <th key={header.id}>{flexRender(header.column.columnDef.header, header.getContext())}</th>)}</tr>)}</thead>
+          <thead>{table.getHeaderGroups().map((group) => <tr key={group.id}>{group.headers.map((header) => <th key={header.id} data-column={header.column.id}>{flexRender(header.column.columnDef.header, header.getContext())}</th>)}</tr>)}</thead>
           <tbody>
             {loading ? <StateRow columns={columns.length} text={t.text("loading")} /> : null}
             {!loading && failure ? <StateRow columns={columns.length} text={t.text("loadFailed")} action={t.text("retry")} onAction={() => setReload((value) => value + 1)} /> : null}
-            {!loading && !failure && table.getRowModel().rows.length === 0 ? <StateRow columns={columns.length} text={t.text("empty")} /> : null}
-            {!loading && !failure ? table.getRowModel().rows.map((row) => <tr key={row.id}>{row.getVisibleCells().map((cell) => <td key={cell.id}>{flexRender(cell.column.columnDef.cell, cell.getContext())}</td>)}</tr>) : null}
+            {!loading && !failure && table.getRowModel().rows.length === 0 ? <StateRow columns={columns.length} text={t.text(hasFilters ? "noMatch" : emptyLabel[area])} action={hasFilters ? t.text("filterReset") : undefined} onAction={clearFilters} /> : null}
+            {!loading && !failure ? table.getRowModel().rows.map((row) => <tr key={row.id} onClick={() => setSelected((current) => (current && itemTitle(current) === itemTitle(row.original) && itemRevision(current) === itemRevision(row.original) ? undefined : row.original))}>{row.getVisibleCells().map((cell) => <td key={cell.id} data-column={cell.column.id} data-label={typeof cell.column.columnDef.header === "string" ? cell.column.columnDef.header : undefined}>{flexRender(cell.column.columnDef.cell, cell.getContext())}</td>)}</tr>) : null}
           </tbody>
         </table>
       </div>
-      <footer className="pm-pagination">
+      {(state.items.length > 0 || page > 0) && <footer className="pm-pagination">
         <span>{t.text("page", { page: page + 1 })}</span>
-        <div>
+        <div className="pm-pagination__controls">
+          <label>
+            <span>{t.text("rowsPerPage")}</span>
+            <Select
+              aria-label={t.text("rowsPerPage")}
+              value={String(pageSize)}
+              onChange={(event) => changePageSize(Number(event.target.value))}
+              options={[
+                { value: "10", label: "10" },
+                { value: "20", label: "20" },
+                { value: "50", label: "50" },
+                { value: "100", label: "100" },
+              ]}
+            />
+          </label>
           <Button variant="ghost" disabled={page === 0 || loading} onClick={() => setPage((value) => value - 1)}><ArrowLeft size={16} aria-hidden="true" />{t.text("previous")}</Button>
           <Button variant="ghost" disabled={!state.nextCursor || loading} onClick={nextPage}>{t.text("next")}<ArrowRight size={16} aria-hidden="true" /></Button>
         </div>
-      </footer>
+      </footer>}
     </section>
 
     <DetailsDrawer item={selected} t={t} onOpenChange={(open) => { if (!open) setSelected(undefined); }} onDanger={setDangerTarget} />
@@ -160,13 +195,13 @@ export function ModelManagementPage({ host, area }: { host: PraxisModelHost; are
   </main>;
 }
 
-async function loadArea(host: PraxisModelHost, area: ModelWorkArea, cursor: string | undefined, signal: AbortSignal): Promise<PageState> {
+async function loadArea(host: PraxisModelHost, area: ModelWorkArea, cursor: string | undefined, signal: AbortSignal, limit: number): Promise<PageState> {
   let page: CursorPage<CatalogRoute | ProviderConnection | PricingRevision | ModelRoute>;
   switch (area) {
-    case "catalog": page = await listCatalog(host, cursor, signal); break;
-    case "connections": page = await listConnections(host, cursor, signal); break;
-    case "pricing": page = await listPricing(host, cursor, signal); break;
-    case "routes": page = await listRoutes(host, cursor, signal); break;
+    case "catalog": page = await listCatalog(host, cursor, signal, limit); break;
+    case "connections": page = await listConnections(host, cursor, signal, limit); break;
+    case "pricing": page = await listPricing(host, cursor, signal, limit); break;
+    case "routes": page = await listRoutes(host, cursor, signal, limit); break;
   }
   return { items: page.items.map((value) => ({ kind: area, value } as DisplayItem)), ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}) };
 }
@@ -175,25 +210,53 @@ function areaMeta(area: ModelWorkArea, t: Translator) {
   switch (area) {
     case "catalog": return {
       title: t.text("catalogTitle"), description: t.text("catalogDescription"), boundaryTitle: t.text("catalogBoundaryTitle"),
-      boundaryDescription: t.text("catalogBoundaryDescription"), searchPlaceholder: t.text("searchCatalogPlaceholder"), icon: <Bot size={20} aria-hidden="true" />,
+      boundaryDescription: t.text("catalogBoundaryDescription"), searchPlaceholder: t.text("searchCatalogPlaceholder"),
     };
     case "connections": return {
       title: t.text("connectionsTitle"), description: t.text("connectionsDescription"), boundaryTitle: t.text("connectionsBoundaryTitle"),
-      boundaryDescription: t.text("connectionsBoundaryDescription"), searchPlaceholder: t.text("searchConnectionsPlaceholder"), action: t.text("publishConnection"), icon: <Cable size={20} aria-hidden="true" />,
+      boundaryDescription: t.text("connectionsBoundaryDescription"), searchPlaceholder: t.text("searchConnectionsPlaceholder"), action: t.text("publishConnection"),
     };
     case "pricing": return {
       title: t.text("pricingTitle"), description: t.text("pricingDescription"), boundaryTitle: t.text("pricingBoundaryTitle"),
-      boundaryDescription: t.text("pricingBoundaryDescription"), searchPlaceholder: t.text("searchPricingPlaceholder"), action: t.text("publishPricing"), icon: <CircleDollarSign size={20} aria-hidden="true" />,
+      boundaryDescription: t.text("pricingBoundaryDescription"), searchPlaceholder: t.text("searchPricingPlaceholder"), action: t.text("publishPricing"),
     };
     case "routes": return {
       title: t.text("routesTitle"), description: t.text("routesDescription"), boundaryTitle: t.text("routesBoundaryTitle"),
-      boundaryDescription: t.text("routesBoundaryDescription"), searchPlaceholder: t.text("searchRoutesPlaceholder"), action: t.text("publishRoute"), icon: <GitBranch size={20} aria-hidden="true" />,
+      boundaryDescription: t.text("routesBoundaryDescription"), searchPlaceholder: t.text("searchRoutesPlaceholder"), action: t.text("publishRoute"),
     };
   }
 }
 
-function columnsFor(area: ModelWorkArea, t: Translator, select: (value: DisplayItem) => void): ColumnDef<DisplayItem>[] {
-  const open = (item: DisplayItem, label: string) => <TableLink onClick={() => select(item)}>{label}</TableLink>;
+// Keep the integer representation for editing. The list compares money in the row currency.
+function pricePerMillion(micros: number, t: Translator) {
+  const units = Math.trunc(micros / 1_000_000);
+  const fraction = String(micros % 1_000_000).padStart(6, "0").replace(/0+$/, "");
+  return t.number(units) + "." + fraction.padEnd(2, "0");
+}
+
+function columnsFor(area: ModelWorkArea, t: Translator, select: (value: DisplayItem) => void, onDanger: (value: DisplayItem) => void): ColumnDef<DisplayItem>[] {
+  const open = (item: DisplayItem, label: string) => {
+    const version = item.kind === "pricing" ? undefined : item.kind === "connections" ? item.value.connectionRevision : item.value.routeRevision;
+    return <TableLink onClick={() => select(item)}>
+      <strong>{label}</strong>{version && <small>{version}</small>}
+    </TableLink>;
+  };
+  const actionsColumn: ColumnDef<DisplayItem> = {
+    id: "actions",
+    header: t.text("actions"),
+    cell: ({ row }) => {
+      const item = row.original;
+      const items: RowActionItem[] = [];
+      if (item.kind === "connections") {
+        items.push({ key: "revoke", label: t.text("revoke"), variant: "danger", disabled: item.value.status !== "active", onClick: () => onDanger(item) });
+      } else if (item.kind === "pricing") {
+        items.push({ key: "retire", label: t.text("retire"), variant: "danger", disabled: item.value.status !== "published", onClick: () => onDanger(item) });
+      } else if (item.kind === "routes") {
+        items.push({ key: "disable", label: t.text("disable"), variant: "danger", disabled: item.value.status !== "published", onClick: () => onDanger(item) });
+      }
+      return <RowActions moreLabel={t.text("moreActions")} actions={items} />;
+    },
+  };
   if (area === "catalog") return [
     { id: "route", header: t.text("routeKey"), cell: ({ row }) => open(row.original, row.original.kind === "catalog" ? row.original.value.routeKey : "") },
     { id: "model", header: t.text("model"), cell: ({ row }) => row.original.kind === "catalog" ? <Code>{row.original.value.model}</Code> : null },
@@ -206,20 +269,23 @@ function columnsFor(area: ModelWorkArea, t: Translator, select: (value: DisplayI
     { id: "upstream", header: t.text("upstream"), cell: ({ row }) => row.original.kind === "connections" ? <Code>{safeHost(row.original.value.upstream)}</Code> : null },
     { id: "auth", header: t.text("authScheme"), cell: ({ row }) => row.original.kind === "connections" ? authLabel(row.original.value.authScheme, t) : null },
     { id: "status", header: t.text("status"), cell: ({ row }) => row.original.kind === "connections" ? <StatusBadge status={row.original.value.status} t={t} /> : null },
+    actionsColumn,
   ];
   if (area === "pricing") return [
     { id: "pricing", header: t.text("pricingRevision"), cell: ({ row }) => open(row.original, row.original.kind === "pricing" ? row.original.value.pricingRevision : "") },
     { id: "currency", header: t.text("currency"), cell: ({ row }) => row.original.kind === "pricing" ? row.original.value.currency : null },
-    { id: "input", header: t.text("inputProviderRate"), cell: ({ row }) => row.original.kind === "pricing" ? t.number(row.original.value.inputProviderMicrosPerMillion) : null },
-    { id: "output", header: t.text("outputProviderRate"), cell: ({ row }) => row.original.kind === "pricing" ? t.number(row.original.value.outputProviderMicrosPerMillion) : null },
+    { id: "input", header: t.text("inputPrice"), cell: ({ row }) => row.original.kind === "pricing" ? pricePerMillion(row.original.value.inputProviderMicrosPerMillion, t) : null },
+    { id: "output", header: t.text("outputPrice"), cell: ({ row }) => row.original.kind === "pricing" ? pricePerMillion(row.original.value.outputProviderMicrosPerMillion, t) : null },
     { id: "status", header: t.text("status"), cell: ({ row }) => row.original.kind === "pricing" ? <StatusBadge status={row.original.value.status} t={t} /> : null },
+    actionsColumn,
   ];
   return [
     { id: "route", header: t.text("routeKey"), cell: ({ row }) => open(row.original, row.original.kind === "routes" ? row.original.value.routeKey : "") },
     { id: "model", header: t.text("upstreamModel"), cell: ({ row }) => row.original.kind === "routes" ? <Code>{row.original.value.upstreamModel}</Code> : null },
-    { id: "connection", header: t.text("connectionKey"), cell: ({ row }) => row.original.kind === "routes" ? row.original.value.connectionKey : null },
+    { id: "connection", header: t.text("connectionKey"), cell: ({ row }) => row.original.kind === "routes" ? <span className="pm-versioned">{row.original.value.connectionKey}<small>{row.original.value.connectionRevision}</small></span> : null },
     { id: "pricing", header: t.text("pricingRevision"), cell: ({ row }) => row.original.kind === "routes" ? row.original.value.pricingRevision : null },
     { id: "status", header: t.text("status"), cell: ({ row }) => row.original.kind === "routes" ? <StatusBadge status={row.original.value.status} t={t} /> : null },
+    actionsColumn,
   ];
 }
 
@@ -227,13 +293,11 @@ function DetailsDrawer({ item, t, onOpenChange, onDanger }: { item?: DisplayItem
   if (!item) return null;
   const facts = details(item, t);
   const canMutate = item.kind === "connections" ? item.value.status === "active" : item.kind === "pricing" ? item.value.status === "published" : item.kind === "routes" ? item.value.status === "published" : false;
-  return <Dialog open onOpenChange={onOpenChange}>
-    <DialogContent kind="drawer" title={itemTitle(item)} description={t.text("detailsDescription")} closeLabel={t.text("close")}>
-      <div className="pm-detail-status"><StatusBadge status={itemStatus(item)} t={t} /><span>{t.text("revision")}: {itemRevision(item)}</span></div>
-      <dl className="pm-detail-grid">{facts.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
-      {canMutate ? <div className="pm-drawer-actions"><Button variant="danger" onClick={() => onDanger(item)}>{dangerLabel(item, t)}</Button></div> : null}
-    </DialogContent>
-  </Dialog>;
+  return <InspectorPane open title={itemTitle(item)} description={t.text("detailsDescription")} collapseLabel={t.text("collapse")} onClose={() => onOpenChange(false)}>
+    <div className="pm-detail-status"><StatusBadge status={itemStatus(item)} t={t} /><span>{t.text("revision")}: {itemRevision(item)}</span></div>
+    <dl className="pm-detail-grid">{facts.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+    {canMutate ? <div className="pm-drawer-actions"><Button variant="danger" onClick={() => onDanger(item)}>{dangerLabel(item, t)}</Button></div> : null}
+  </InspectorPane>;
 }
 
 function CreateDialog({ area, open, host, t, onOpenChange, onComplete }: { area: ModelWorkArea; open: boolean; host: PraxisModelHost; t: Translator; onOpenChange(open: boolean): void; onComplete(): void }) {
@@ -260,16 +324,24 @@ function ConnectionDialog({ open, host, t, onOpenChange, onComplete }: DialogPro
   return <Dialog open={open} onOpenChange={(next) => { if (!mutation.loading) onOpenChange(next); }}><DialogContent title={t.text("connectionDialogTitle")} description={t.text("connectionDialogDescription")} closeLabel={t.text("close")}>
     <form className="pm-form" onSubmit={submit}>
       <div className="pm-form-grid">
-        <Field label={t.text("connectionKey")}><Input value={fields.connectionKey} onChange={(event) => update("connectionKey", event.target.value)} required autoFocus /></Field>
-        <Field label={t.text("connectionRevision")}><Input value={fields.connectionRevision} onChange={(event) => update("connectionRevision", event.target.value)} required /></Field>
-        <Field label={t.text("provider")}><Input value={fields.provider} onChange={(event) => update("provider", event.target.value)} required /></Field>
+        <Field label={t.text("connectionKey")}><Input value={fields.connectionKey} onChange={(event) => setFields({ ...fields, connectionKey: event.target.value, credentialGrantId: "" })} required autoFocus /></Field>
+        <Field label={t.text("connectionRevision")}><Input value={fields.connectionRevision} onChange={(event) => setFields({ ...fields, connectionRevision: event.target.value, credentialGrantId: "" })} required /></Field>
+        <Field label={t.text("provider")}><praxis-choice config={{ label: t.text("provider"), value: fields.provider, custom: true, required: true,
+          load: signal => provideChoices(host, "providers", signal), onPick: provider => update("provider", provider) }} /></Field>
         <Field label={t.text("upstream")}><Input type="url" value={fields.upstream} onChange={(event) => update("upstream", event.target.value)} placeholder="https://" required /></Field>
-        <Field label={t.text("credentialSecretId")}><Input value={fields.credentialSecretId} onChange={(event) => update("credentialSecretId", event.target.value)} required autoComplete="off" /></Field>
-        <Field label={t.text("credentialGrantId")}><Input value={fields.credentialGrantId} onChange={(event) => update("credentialGrantId", event.target.value)} required autoComplete="off" /></Field>
-        <Field label={t.text("authScheme")}><Select value={fields.authScheme} onChange={(event) => update("authScheme", event.target.value as AuthScheme)} options={[{ value: "bearer", label: t.text("bearer") }, { value: "x_api_key", label: t.text("xApiKey") }, { value: "custom_header", label: t.text("customHeader") }]} /></Field>
+        <h3 className="praxis-title">{t.text("credentialGroup")}<praxis-tip label={t.text("credentialGroup")} text={t.text("noCredentialHint")} /></h3>
+        <Field label={t.text("credentialSecretId")}><praxis-choice config={{ label: t.text("credentialSecretId"), value: fields.credentialSecretId, required: true,
+          emptyText: host.choices?.modelSecrets ? t.text("noSecrets") : undefined, load: host.choices?.modelSecrets,
+          custom: !host.choices?.modelSecrets, onPick: credentialSecretId => setFields(current => ({ ...current, credentialSecretId, credentialGrantId: "" })) }} /></Field>
+        <Field label={t.text("credentialGrantId")}><praxis-choice config={{ label: t.text("credentialGrantId"), value: fields.credentialGrantId, required: true, disabled: !fields.credentialSecretId,
+          parent: fields.credentialSecretId, emptyText: host.choices?.modelGrants ? t.text("noModelGrants") : undefined,
+          load: host.choices?.modelGrants, custom: !host.choices?.modelGrants,
+          onPick: (credentialGrantId, item) => setFields(current => ({ ...current, credentialGrantId,
+            connectionKey: item?.meta?.connectionKey ?? current.connectionKey,
+            connectionRevision: item?.meta?.connectionRevision ?? current.connectionRevision })) }} /></Field>
+        <Field label={t.text("authScheme")}><Select value={fields.authScheme} onChange={(event) => setFields({ ...fields, authScheme: event.target.value as AuthScheme, authHeaderName: undefined })} options={[{ value: "bearer", label: t.text("bearer") }, { value: "x_api_key", label: t.text("xApiKey") }, { value: "custom_header", label: t.text("customHeader") }]} /></Field>
         {fields.authScheme === "custom_header" ? <Field label={t.text("authHeaderName")}><Input value={fields.authHeaderName ?? ""} onChange={(event) => update("authHeaderName", event.target.value)} required /></Field> : null}
       </div>
-      <p className="pm-security-hint"><ShieldCheck size={16} aria-hidden="true" />{t.text("noCredentialHint")}</p>
       <MutationError mutation={mutation} t={t} />
       <FormActions mutation={mutation} t={t} onCancel={() => onOpenChange(false)} />
     </form>
@@ -302,10 +374,12 @@ function PricingDialog({ open, host, t, onOpenChange, onComplete }: DialogProps)
       <div className="pm-form-grid">
         <Field label={t.text("pricingRevision")}><Input value={fields.pricingRevision} onChange={(event) => update("pricingRevision", event.target.value)} required autoFocus /></Field>
         <Field label={t.text("currency")}><Select value={fields.currency} onChange={(event) => update("currency", event.target.value as "USD" | "CNY")} options={[{ value: "USD", label: t.text("usd") }, { value: "CNY", label: t.text("cny") }]} /></Field>
+        <h3>{t.text("providerRates")}</h3>
         <NumberField label={t.text("inputProviderRate")} value={fields.inputProviderMicrosPerMillion} onChange={(value) => update("inputProviderMicrosPerMillion", value)} />
         <NumberField label={t.text("outputProviderRate")} value={fields.outputProviderMicrosPerMillion} onChange={(value) => update("outputProviderMicrosPerMillion", value)} />
         <NumberField label={t.text("cacheReadProviderRate")} value={fields.cacheReadProviderMicrosPerMillion} onChange={(value) => update("cacheReadProviderMicrosPerMillion", value)} />
         <NumberField label={t.text("cacheWriteProviderRate")} value={fields.cacheWriteProviderMicrosPerMillion} onChange={(value) => update("cacheWriteProviderMicrosPerMillion", value)} />
+        <h3>{t.text("creditRates")}</h3>
         <NumberField label={t.text("inputCreditRate")} value={fields.inputCreditUnitsPerMillion} onChange={(value) => update("inputCreditUnitsPerMillion", value)} />
         <NumberField label={t.text("outputCreditRate")} value={fields.outputCreditUnitsPerMillion} onChange={(value) => update("outputCreditUnitsPerMillion", value)} min={1} />
         <NumberField label={t.text("cacheReadCreditRate")} value={fields.cacheReadCreditUnitsPerMillion} onChange={(value) => update("cacheReadCreditUnitsPerMillion", value)} />
@@ -323,6 +397,7 @@ function RouteDialog({ open, host, t, onOpenChange, onComplete }: DialogProps) {
     maxConcurrentInvocations: 4, maxInvocationDurationMillis: 60000, expectedRevision: 0,
   };
   const [fields, setFields] = useState<PublishRouteInput>(empty);
+  const templates = useRef(new Map<string, ModelRoute>());
   const mutation = useMutation();
   useEffect(() => { if (!open) { setFields(empty); mutation.reset(); } }, [open]);
   const update = <K extends keyof PublishRouteInput>(key: K, value: PublishRouteInput[K]) => setFields((current) => ({ ...current, [key]: value }));
@@ -339,14 +414,33 @@ function RouteDialog({ open, host, t, onOpenChange, onComplete }: DialogProps) {
   return <Dialog open={open} onOpenChange={(next) => { if (!mutation.loading) onOpenChange(next); }}><DialogContent title={t.text("routeDialogTitle")} description={t.text("routeDialogDescription")} closeLabel={t.text("close")}>
     <form className="pm-form" onSubmit={submit}>
       <div className="pm-form-grid">
-        <Field label={t.text("routeKey")}><Input value={fields.routeKey} onChange={(event) => update("routeKey", event.target.value)} required autoFocus /></Field>
+        <Field label={t.text("routeKey")}><praxis-choice config={{ label: t.text("routeKey"), value: fields.routeKey, required: true, custom: true,
+          load: signal => routeTemplates(host, templates.current, signal), onPick: (routeKey, item) => {
+            const source = item && templates.current.get(item.value);
+            if (!source) {
+              setFields(current => ({ ...current, routeKey, expectedRevision: 0 }));
+              return;
+            }
+            const { status: _status, revision, ...settings } = source;
+            setFields({ ...settings, routeRevision: "", expectedRevision: revision });
+          } }} /></Field>
         <Field label={t.text("routeRevision")}><Input value={fields.routeRevision} onChange={(event) => update("routeRevision", event.target.value)} required /></Field>
-        <Field label={t.text("connectionKey")}><Input value={fields.connectionKey} onChange={(event) => update("connectionKey", event.target.value)} required /></Field>
-        <Field label={t.text("connectionRevision")}><Input value={fields.connectionRevision} onChange={(event) => update("connectionRevision", event.target.value)} required /></Field>
-        <Field label={t.text("pricingRevision")}><Input value={fields.pricingRevision} onChange={(event) => update("pricingRevision", event.target.value)} required /></Field>
+        <h3>{t.text("targetGroup")}</h3>
+        <Field label={t.text("connectionKey")}>{host.hasCapability(modelCapabilities.connections) ? <praxis-choice config={{
+          label: t.text("connectionKey"), displayValue: fields.connectionKey, value: fields.connectionKey ? fields.connectionKey + "@" + fields.connectionRevision : "", required: true,
+          load: signal => provideChoices(host, "connections", signal), onPick: (_, item) => setFields(current => ({ ...current,
+            connectionKey: item?.meta?.connectionKey ?? "", connectionRevision: item?.meta?.connectionRevision ?? "", upstreamModel: "" })) }} /> :
+          <Input value={fields.connectionKey} onChange={event => setFields({ ...fields, connectionKey: event.target.value, connectionRevision: "" })} required />}</Field>
+        <Field label={t.text("connectionRevision")}><Input value={fields.connectionRevision} readOnly={host.hasCapability(modelCapabilities.connections)} onChange={event => update("connectionRevision", event.target.value)} required /></Field>
+        <Field label={t.text("pricingRevision")}>{host.hasCapability(modelCapabilities.pricing) ? <praxis-choice config={{
+          label: t.text("pricingRevision"), value: fields.pricingRevision, required: true,
+          load: signal => provideChoices(host, "pricing", signal), onPick: value => update("pricingRevision", value) }} /> : <Input value={fields.pricingRevision} onChange={(event) => update("pricingRevision", event.target.value)} required />}</Field>
         <Field label={t.text("protocol")}><Select value={fields.protocol} onChange={(event) => update("protocol", event.target.value as ModelProtocol)} options={[{ value: "openai_responses", label: "OpenAI Responses" }, { value: "openai_chat", label: "OpenAI Chat" }, { value: "anthropic_messages", label: "Anthropic Messages" }]} /></Field>
-        <Field label={t.text("upstreamModel")}><Input value={fields.upstreamModel} onChange={(event) => update("upstreamModel", event.target.value)} required /></Field>
+        <Field label={t.text("upstreamModel")}><praxis-choice config={{ label: t.text("upstreamModel"), value: fields.upstreamModel, required: true, custom: true,
+          load: host.hasCapability(modelCapabilities.catalog) ? signal => provideChoices(host, "models", signal) : undefined,
+          onPick: value => update("upstreamModel", value) }} /></Field>
         <NumberField label={t.text("expectedRevision")} value={fields.expectedRevision} onChange={(value) => update("expectedRevision", value)} />
+        <h3>{t.text("limitsGroup")}</h3>
         <NumberField label={t.text("maxRequestBytes")} value={fields.maxRequestBytes} onChange={(value) => update("maxRequestBytes", value)} min={1} />
         <NumberField label={t.text("maxOutputTokens")} value={fields.maxOutputTokens} onChange={(value) => update("maxOutputTokens", value)} min={1} />
         <NumberField label={t.text("maxRequestsPerMinute")} value={fields.maxRequestsPerMinute} onChange={(value) => update("maxRequestsPerMinute", value)} min={1} />
@@ -408,7 +502,9 @@ function MutationError({ mutation, t }: { mutation: MutationState; t: Translator
 function FormActions({ mutation, t, onCancel }: { mutation: MutationState; t: Translator; onCancel(): void }) {
   return <div className="pm-form-actions"><Button type="button" onClick={onCancel} disabled={mutation.loading}>{t.text("cancel")}</Button><Button variant="primary" disabled={mutation.loading}>{mutation.loading ? t.text("working") : t.text("confirmPublish")}</Button></div>;
 }
-function Field({ label, children }: { label: string; children: React.ReactNode }) { return <label className="pm-field"><span>{label}</span>{children}</label>; }
+function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
+  return <label className="pm-field"><span className={hint ? "praxis-title" : undefined}>{label}{hint ? <praxis-tip label={label} text={hint} /> : null}</span>{children}</label>;
+}
 function NumberField({ label, value, onChange, min = 0 }: { label: string; value: number; onChange(value: number): void; min?: number }) { return <Field label={label}><Input type="number" inputMode="numeric" min={min} step={1} value={value} onChange={(event) => onChange(Number(event.target.value))} required /></Field>; }
 function Summary({ label, value, tone }: { label: string; value: number; tone?: "success" | "warning" }) { return <div className={`pm-summary-item ${tone ? `pm-summary-item--${tone}` : ""}`}><span>{label}</span><strong>{value}</strong></div>; }
 function StateRow({ columns, text, action, onAction }: { columns: number; text: string; action?: string; onAction?(): void }) { return <tr><td colSpan={columns}><div className="pm-state">{text}{action && onAction ? <Button variant="ghost" onClick={onAction}>{action}</Button> : null}</div></td></tr>; }

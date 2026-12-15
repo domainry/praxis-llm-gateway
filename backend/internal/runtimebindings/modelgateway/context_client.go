@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"mime"
 	"net"
 	"net/http"
 	"net/netip"
@@ -140,8 +139,7 @@ func (client *ContextClient) AdmitContext(ctx context.Context, request domain.Co
 		return domain.ContextAdmission{}, domain.ErrContextRejected
 	}
 	defer clear(content)
-	mediaType, parameters, mediaErr := mime.ParseMediaType(response.Header.Get("Content-Type"))
-	if mediaErr != nil || mediaType != "application/json" || len(parameters) != 0 {
+	if !exactJSONContentType(response.Header.Get("Content-Type")) {
 		return domain.ContextAdmission{}, domain.ErrContextRejected
 	}
 	if rejectDuplicateJSONNames(content) != nil {

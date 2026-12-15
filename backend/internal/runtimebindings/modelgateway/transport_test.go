@@ -245,22 +245,22 @@ func TestGuardedDialerPinsValidatedPublicAddressAndRejectsMixedAnswers(t *testin
 		dialer:   underlying,
 	}
 	_, err := guard.DialContext(t.Context(), "tcp", "provider.example:443")
-	if !errors.Is(err, dialReached) || underlying.address != "8.8.8.8:443" {
-		t.Fatalf("public dial: address=%q error=%v", underlying.address, err)
+	if !errors.Is(err, dialReached) || len(underlying.addresses) != 2 || underlying.addresses[0] != "8.8.8.8:443" || underlying.addresses[1] != "1.1.1.1:443" {
+		t.Fatalf("public dial: addresses=%v error=%v", underlying.addresses, err)
 	}
 
-	underlying.address = ""
+	underlying.addresses = nil
 	guard.resolver = &resolverStub{addresses: []netip.Addr{netip.MustParseAddr("8.8.8.8"), netip.MustParseAddr("169.254.169.254")}}
 	_, err = guard.DialContext(t.Context(), "tcp", "provider.example:443")
-	if !errors.Is(err, netpolicy.ErrForbiddenDestination) || underlying.address != "" {
-		t.Fatalf("mixed DNS answer: address=%q error=%v", underlying.address, err)
+	if !errors.Is(err, netpolicy.ErrForbiddenDestination) || len(underlying.addresses) != 0 {
+		t.Fatalf("mixed DNS answer: addresses=%v error=%v", underlying.addresses, err)
 	}
 
-	underlying.address = ""
+	underlying.addresses = nil
 	guard.resolver = &resolverStub{addresses: []netip.Addr{netip.MustParseAddr("168.63.129.16")}}
 	_, err = guard.DialContext(t.Context(), "tcp", "provider.example:443")
-	if !errors.Is(err, netpolicy.ErrForbiddenDestination) || underlying.address != "" {
-		t.Fatalf("Azure Fabric answer: address=%q error=%v", underlying.address, err)
+	if !errors.Is(err, netpolicy.ErrForbiddenDestination) || len(underlying.addresses) != 0 {
+		t.Fatalf("Azure Fabric answer: addresses=%v error=%v", underlying.addresses, err)
 	}
 }
 
@@ -304,11 +304,13 @@ func (stub *resolverStub) LookupNetIP(context.Context, string, string) ([]netip.
 }
 
 type dialerStub struct {
-	address string
-	err     error
+	address   string
+	addresses []string
+	err       error
 }
 
 func (stub *dialerStub) DialContext(_ context.Context, _ string, address string) (net.Conn, error) {
 	stub.address = address
+	stub.addresses = append(stub.addresses, address)
 	return nil, stub.err
 }

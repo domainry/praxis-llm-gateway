@@ -201,7 +201,15 @@ func (dialer *guardedDialer) DialContext(ctx context.Context, network, address s
 			return nil, netpolicy.ErrForbiddenDestination
 		}
 	}
-	return dialer.dialer.DialContext(ctx, network, net.JoinHostPort(addresses[0].String(), port))
+	var last error
+	for _, resolved := range addresses {
+		connection, dialErr := dialer.dialer.DialContext(ctx, network, net.JoinHostPort(resolved.String(), port))
+		if dialErr == nil {
+			return connection, nil
+		}
+		last = dialErr
+	}
+	return nil, last
 }
 
 func setSafeRequestHeaders(target *http.Request, source domain.ProviderRequest) error {

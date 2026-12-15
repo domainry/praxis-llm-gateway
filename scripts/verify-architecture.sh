@@ -102,7 +102,7 @@ frontend_root="$repository_root/frontend"
 frontend_module="$backend_root/internal/httpapi/frontendmodule"
 if [[ ! -f "$frontend_root/package.json" || ! -f "$frontend_root/src/index.tsx" ||
   ! -f "$frontend_module/routes.go" || ! -f "$frontend_module/assets/module.json" ||
-  ! -f "$frontend_module/assets/praxis-llm-gateway-module.v0.2.0.js" ]]; then
+  ! -f "$frontend_module/assets/praxis-llm-gateway-module.v0.2.3.js" ]]; then
   echo "Source Owner frontend source or embedded distribution is missing" >&2
   exit 1
 fi

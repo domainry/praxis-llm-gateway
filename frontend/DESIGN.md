@@ -21,3 +21,7 @@ The Model Gateway management module is an enterprise configuration and catalog w
 - Browser forms submit only Secret/Grant references—never provider credentials or tokens—and cover loading, empty, field validation, forbidden/cross-tenant denial, conflict (`409`/`412`), rate-limited (`429`), service-unavailable, and mutation recovery states across `en-US`, `zh-CN`, and `ja-JP`.
 
 The detailed product, interaction, security, accessibility, and state contract is in `docs/ui-design/model-management.md`.
+
+## Task layout
+
+Place the route or connection version beside the linked object name. Catalog, connection, pricing and route searches operate on the loaded page. Use its actual status vocabulary and keep the technical explanation in contextual help. Group publication fields by connection, authorization, provider cost, credits or execution limits. Keep monetary units visible and present narrow tables as labeled records.
