@@ -442,22 +442,75 @@ function CreateDialog({ area, open, initialRoute, host, t, onOpenChange, onCompl
   return <RouteDialog open={open} initialRoute={initialRoute} host={host} t={t} onOpenChange={onOpenChange} onComplete={onComplete} />;
 }
 
+const llmProviderPresets: Array<{ label: string; provider: string; upstream: string; authScheme: AuthScheme; connectionKey: string }> = [
+  { label: "OpenAI", provider: "openai", upstream: "https://api.openai.com/v1", authScheme: "bearer", connectionKey: "openai-main" },
+  { label: "Anthropic", provider: "anthropic", upstream: "https://api.anthropic.com", authScheme: "x_api_key", connectionKey: "anthropic-main" },
+  { label: "Google Gemini", provider: "google", upstream: "https://generativelanguage.googleapis.com", authScheme: "bearer", connectionKey: "gemini-main" },
+  { label: "DeepSeek", provider: "deepseek", upstream: "https://api.deepseek.com/v1", authScheme: "bearer", connectionKey: "deepseek-main" },
+  { label: "OpenRouter", provider: "openrouter", upstream: "https://openrouter.ai/api/v1", authScheme: "bearer", connectionKey: "openrouter-main" },
+  { label: "通义千问", provider: "qwen", upstream: "https://dashscope.aliyuncs.com/compatible-mode/v1", authScheme: "bearer", connectionKey: "qwen-main" },
+];
+
 function ConnectionDialog({ open, host, t, onOpenChange, onComplete }: DialogProps) {
-  const empty: PublishConnectionInput = { connectionKey: "", connectionRevision: "", provider: "", upstream: "", credentialSecretId: "", credentialGrantId: "", credentialPurpose: "native_model_provider", authScheme: "bearer" };
+  const canQuickSecret = Boolean(host.provisionSecretGrant);
+  const empty: PublishConnectionInput = { connectionKey: "", connectionRevision: "v1", provider: "", upstream: "", credentialSecretId: "", credentialGrantId: "", credentialPurpose: "native_model_provider", authScheme: "bearer" };
+  const [mode, setMode] = useState<"quick" | "existing">(canQuickSecret ? "quick" : "existing");
   const [fields, setFields] = useState<PublishConnectionInput>(empty);
+  const [apiKey, setApiKey] = useState("");
   const mutation = useMutation();
-  useEffect(() => { if (!open) { setFields(empty); mutation.reset(); } }, [open]);
+  useEffect(() => { if (!open) { setFields(empty); setApiKey(""); mutation.reset(); } }, [open]);
   const update = <K extends keyof PublishConnectionInput>(key: K, value: PublishConnectionInput[K]) => setFields((current) => ({ ...current, [key]: value }));
   async function submit(event: React.FormEvent) {
     event.preventDefault();
-    const identifiers = [fields.connectionKey, fields.connectionRevision, fields.provider, fields.credentialSecretId, fields.credentialGrantId];
     const headerValid = fields.authScheme !== "custom_header" ? !fields.authHeaderName : validHeaderName(fields.authHeaderName);
-    if (!identifiers.every(validIdentifier) || !validHTTPSURL(fields.upstream) || !headerValid) { mutation.markInvalid(); return; }
+    if (!validIdentifier(fields.connectionKey) || !validIdentifier(fields.connectionRevision) || !validIdentifier(fields.provider) || !validHTTPSURL(fields.upstream) || !headerValid) {
+      mutation.markInvalid();
+      return;
+    }
+    if (mode === "quick" && host.provisionSecretGrant) {
+      if (!apiKey.trim()) { mutation.markInvalid(); return; }
+      await mutation.run(async () => {
+        const provisioned = await host.provisionSecretGrant!({
+          name: `llm-${fields.connectionKey}`,
+          kind: "provider_api_key",
+          secretValue: apiKey.trim(),
+          purpose: "native_model_provider",
+          connectionKey: fields.connectionKey,
+          connectionRevision: fields.connectionRevision,
+          routeKey: fields.connectionKey,
+          routeRevision: fields.connectionRevision,
+        });
+        const input = {
+          ...fields,
+          credentialSecretId: provisioned.secretId,
+          credentialGrantId: provisioned.grantId,
+          ...(fields.authScheme === "custom_header" ? {} : { authHeaderName: undefined }),
+        };
+        await publishConnection(host, input);
+        setApiKey("");
+      }, onComplete);
+      return;
+    }
+    if (!validIdentifier(fields.credentialSecretId) || !validIdentifier(fields.credentialGrantId)) { mutation.markInvalid(); return; }
     const input = { ...fields, ...(fields.authScheme === "custom_header" ? {} : { authHeaderName: undefined }) };
     await mutation.run(() => publishConnection(host, input), onComplete);
   }
   return <Dialog open={open} onOpenChange={(next) => { if (!mutation.loading) onOpenChange(next); }}><DialogContent title={t.text("connectionDialogTitle")} description={t.text("connectionDialogDescription")} closeLabel={t.text("close")}>
     <form className="pm-form" onSubmit={submit}>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", alignItems: "center", marginBottom: "8px" }}>
+        <span style={{ fontSize: "12px", color: "#64748b" }}>快速预设：</span>
+        {llmProviderPresets.map((preset) => (
+          <Button key={preset.provider} type="button" variant="ghost" onClick={() => setFields((cur) => ({ ...cur, provider: preset.provider, upstream: preset.upstream, authScheme: preset.authScheme, connectionKey: preset.connectionKey, connectionRevision: cur.connectionRevision || "v1" }))}>
+            {preset.label}
+          </Button>
+        ))}
+      </div>
+      {canQuickSecret ? (
+        <div style={{ display: "flex", gap: "8px", marginBottom: "10px" }}>
+          <Button type="button" variant={mode === "quick" ? "primary" : "ghost"} onClick={() => setMode("quick")}>一步填入 API Key（推荐）</Button>
+          <Button type="button" variant={mode === "existing" ? "primary" : "ghost"} onClick={() => setMode("existing")}>选择已有密钥</Button>
+        </div>
+      ) : null}
       <div className="pm-form-grid">
         <Field label={t.text("connectionKey")}><Input value={fields.connectionKey} onChange={(event) => setFields({ ...fields, connectionKey: event.target.value, credentialGrantId: "" })} required autoFocus /></Field>
         <Field label={t.text("connectionRevision")}><Input value={fields.connectionRevision} onChange={(event) => setFields({ ...fields, connectionRevision: event.target.value, credentialGrantId: "" })} required /></Field>
@@ -465,15 +518,23 @@ function ConnectionDialog({ open, host, t, onOpenChange, onComplete }: DialogPro
           load: signal => provideChoices(host, "providers", signal), onPick: provider => update("provider", provider) }} /></Field>
         <Field label={t.text("upstream")}><Input type="url" value={fields.upstream} onChange={(event) => update("upstream", event.target.value)} placeholder="https://" required /></Field>
         <h3 className="praxis-title">{t.text("credentialGroup")}<praxis-tip label={t.text("credentialGroup")} text={t.text("noCredentialHint")} /></h3>
-        <Field label={t.text("credentialSecretId")}><praxis-choice config={{ label: t.text("credentialSecretId"), value: fields.credentialSecretId, required: true,
-          emptyText: host.choices?.modelSecrets ? t.text("noSecrets") : undefined, load: host.choices?.modelSecrets,
-          custom: !host.choices?.modelSecrets, onPick: credentialSecretId => setFields(current => ({ ...current, credentialSecretId, credentialGrantId: "" })) }} /></Field>
-        <Field label={t.text("credentialGrantId")}><praxis-choice config={{ label: t.text("credentialGrantId"), value: fields.credentialGrantId, required: true, disabled: !fields.credentialSecretId,
-          parent: fields.credentialSecretId, emptyText: host.choices?.modelGrants ? t.text("noModelGrants") : undefined,
-          load: host.choices?.modelGrants, custom: !host.choices?.modelGrants,
-          onPick: (credentialGrantId, item) => setFields(current => ({ ...current, credentialGrantId,
-            connectionKey: item?.meta?.connectionKey ?? current.connectionKey,
-            connectionRevision: item?.meta?.connectionRevision ?? current.connectionRevision })) }} /></Field>
+        {mode === "quick" && canQuickSecret ? (
+          <Field label="供应商 API Key">
+            <Input type="password" autoComplete="new-password" placeholder="sk-...（自动加密托管到组织密钥并签发授权）" value={apiKey} onChange={(event) => setApiKey(event.target.value)} required />
+          </Field>
+        ) : (
+          <>
+            <Field label={t.text("credentialSecretId")}><praxis-choice config={{ label: t.text("credentialSecretId"), value: fields.credentialSecretId, required: true,
+              emptyText: host.choices?.modelSecrets ? t.text("noSecrets") : undefined, load: host.choices?.modelSecrets,
+              custom: !host.choices?.modelSecrets, onPick: credentialSecretId => setFields(current => ({ ...current, credentialSecretId, credentialGrantId: "" })) }} /></Field>
+            <Field label={t.text("credentialGrantId")}><praxis-choice config={{ label: t.text("credentialGrantId"), value: fields.credentialGrantId, required: true, disabled: !fields.credentialSecretId,
+              parent: fields.credentialSecretId, emptyText: host.choices?.modelGrants ? t.text("noModelGrants") : undefined,
+              load: host.choices?.modelGrants, custom: !host.choices?.modelGrants,
+              onPick: (credentialGrantId, item) => setFields(current => ({ ...current, credentialGrantId,
+                connectionKey: item?.meta?.connectionKey ?? current.connectionKey,
+                connectionRevision: item?.meta?.connectionRevision ?? current.connectionRevision })) }} /></Field>
+          </>
+        )}
         <Field label={t.text("authScheme")}><Select value={fields.authScheme} onChange={(event) => setFields({ ...fields, authScheme: event.target.value as AuthScheme, authHeaderName: undefined })} options={[{ value: "bearer", label: t.text("bearer") }, { value: "x_api_key", label: t.text("xApiKey") }, { value: "custom_header", label: t.text("customHeader") }]} /></Field>
         {fields.authScheme === "custom_header" ? <Field label={t.text("authHeaderName")}><Input value={fields.authHeaderName ?? ""} onChange={(event) => update("authHeaderName", event.target.value)} required /></Field> : null}
       </div>
@@ -482,6 +543,15 @@ function ConnectionDialog({ open, host, t, onOpenChange, onComplete }: DialogPro
     </form>
   </DialogContent></Dialog>;
 }
+
+const pricingPresets: Array<{ label: string; pricingRevision: string; currency: "USD" | "CNY"; inUsd: number; outUsd: number; cacheReadUsd: number }> = [
+  { label: "GPT-4.1 ($2/$8)", pricingRevision: "price-gpt-4-1", currency: "USD", inUsd: 2, outUsd: 8, cacheReadUsd: 0.5 },
+  { label: "GPT-4o ($2.5/$10)", pricingRevision: "price-gpt-4o", currency: "USD", inUsd: 2.5, outUsd: 10, cacheReadUsd: 1.25 },
+  { label: "Claude Sonnet 4 ($3/$15)", pricingRevision: "price-claude-sonnet-4", currency: "USD", inUsd: 3, outUsd: 15, cacheReadUsd: 0.3 },
+  { label: "Gemini 2.5 Pro ($1.25/$10)", pricingRevision: "price-gemini-2-5-pro", currency: "USD", inUsd: 1.25, outUsd: 10, cacheReadUsd: 0.31 },
+  { label: "Gemini 2.5 Flash ($0.15/$0.6)", pricingRevision: "price-gemini-2-5-flash", currency: "USD", inUsd: 0.15, outUsd: 0.6, cacheReadUsd: 0.04 },
+  { label: "DeepSeek-V3 ($0.27/$1.1)", pricingRevision: "price-deepseek-v3", currency: "USD", inUsd: 0.27, outUsd: 1.1, cacheReadUsd: 0.07 },
+];
 
 function PricingDialog({ open, host, t, onOpenChange, onComplete }: DialogProps) {
   const empty: PublishPricingInput = {
@@ -506,6 +576,24 @@ function PricingDialog({ open, host, t, onOpenChange, onComplete }: DialogProps)
   }
   return <Dialog open={open} onOpenChange={(next) => { if (!mutation.loading) onOpenChange(next); }}><DialogContent title={t.text("pricingDialogTitle")} description={t.text("pricingDialogDescription")} closeLabel={t.text("close")}>
     <form className="pm-form" onSubmit={submit}>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", alignItems: "center", marginBottom: "8px" }}>
+        <span style={{ fontSize: "12px", color: "#64748b" }}>官方定价预设：</span>
+        {pricingPresets.map((preset) => (
+          <Button key={preset.pricingRevision} type="button" variant="ghost" onClick={() => setFields((cur) => ({
+            ...cur,
+            pricingRevision: preset.pricingRevision,
+            currency: preset.currency,
+            inputProviderMicrosPerMillion: Math.round(preset.inUsd * 1_000_000),
+            outputProviderMicrosPerMillion: Math.round(preset.outUsd * 1_000_000),
+            cacheReadProviderMicrosPerMillion: Math.round(preset.cacheReadUsd * 1_000_000),
+            inputCreditUnitsPerMillion: Math.max(1, Math.round(preset.inUsd * 1000)),
+            outputCreditUnitsPerMillion: Math.max(1, Math.round(preset.outUsd * 1000)),
+            cacheReadCreditUnitsPerMillion: Math.round(preset.cacheReadUsd * 1000),
+          }))}>
+            {preset.label}
+          </Button>
+        ))}
+      </div>
       <div className="pm-form-grid">
         <Field label={t.text("pricingRevision")}><Input value={fields.pricingRevision} onChange={(event) => update("pricingRevision", event.target.value)} required autoFocus /></Field>
         <Field label={t.text("currency")}><Select value={fields.currency} onChange={(event) => update("currency", event.target.value as "USD" | "CNY")} options={[{ value: "USD", label: t.text("usd") }, { value: "CNY", label: t.text("cny") }]} /></Field>

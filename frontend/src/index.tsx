@@ -3,7 +3,7 @@ import { assertHost, modelCapabilities, type ModelWorkArea, type MountedPraxisMo
 import { ModelManagementPage } from "./ModelManagementPage";
 import styles from "./styles.css?inline";
 
-const styleMarker = "praxis-llm-gateway-module-v0.2.9";
+const styleMarker = "praxis-llm-gateway-module-v0.2.10";
 let mountCount = 0;
 type Mount = (container: HTMLElement, host: PraxisModelHost) => MountedPraxisModelModule;
 type SourceModuleRegistration = { moduleKey: string; ownerService: string; version: string; exports: Record<string, Mount> };
@@ -50,7 +50,7 @@ function ensureStyles() {
 window.__PRAXIS_CONSOLE_SOURCE_MODULE_REGISTRY_V1__?.register({
   moduleKey: "praxis-llm-gateway",
   ownerService: "praxis-llm-gateway",
-  version: "0.2.9",
+  version: "0.2.10",
   exports: {
     mountPraxisModelCatalogModule,
     mountPraxisModelConnectionsModule,

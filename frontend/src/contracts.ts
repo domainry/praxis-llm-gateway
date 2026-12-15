@@ -21,6 +21,17 @@ export interface PraxisModelHost {
   locale: string;
   hasCapability(capability: string): boolean;
   request(input: BrokerRequest): Promise<Response>;
+  provisionSecretGrant?(input: {
+    name: string;
+    kind: "provider_api_key" | "bearer_token" | "generic_credential";
+    secretValue: string;
+    purpose: "native_model_provider" | "git_repository";
+    connectionKey: string;
+    connectionRevision?: string;
+    routeKey?: string;
+    routeRevision?: string;
+    expiresInSeconds?: number;
+  }): Promise<{ secretId: string; grantId: string }>;
 }
 
 export interface MountedPraxisModelModule { unmount(): void }
