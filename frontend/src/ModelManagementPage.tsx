@@ -472,8 +472,34 @@ function ConnectionDialog({ open, host, t, onOpenChange, onComplete }: DialogPro
   const [mode, setMode] = useState<"quick" | "existing">(canQuickSecret ? "quick" : "existing");
   const [fields, setFields] = useState<PublishConnectionInput>(empty);
   const [apiKey, setApiKey] = useState("");
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<{ ok: boolean; text: string; models?: string[] }>();
   const mutation = useMutation();
-  useEffect(() => { if (!open) { setFields(empty); setApiKey(""); mutation.reset(); } }, [open]);
+  useEffect(() => { if (!open) { setFields(empty); setApiKey(""); setTestResult(undefined); mutation.reset(); } }, [open]);
+  async function testUpstreamKey() {
+    if (!fields.upstream.trim() || !apiKey.trim()) return;
+    setTesting(true);
+    setTestResult(undefined);
+    const start = performance.now();
+    try {
+      const base = fields.upstream.trim().replace(/\/+$/, "");
+      const url = base.endsWith("/models") ? base : base.endsWith("/v1") ? `${base}/models` : `${base}/v1/models`;
+      const headers: Record<string, string> = { Accept: "application/json" };
+      if (fields.authScheme === "x_api_key") headers["x-api-key"] = apiKey.trim();
+      else if (fields.authScheme === "custom_header" && fields.authHeaderName) headers[fields.authHeaderName] = apiKey.trim();
+      else headers.Authorization = `Bearer ${apiKey.trim()}`;
+      const res = await fetch(url, { headers });
+      const ms = Math.round(performance.now() - start);
+      if (!res.ok) throw new Error(`HTTP ${res.status} (${ms}ms)`);
+      const body = await res.json().catch(() => ({})) as { data?: Array<{ id?: string }> };
+      const models = (body.data ?? []).map((m) => m.id).filter((id): id is string => Boolean(id)).slice(0, 12);
+      setTestResult({ ok: true, text: `连通成功（${ms}ms），发现 ${body.data?.length ?? 0} 个上游模型`, models });
+    } catch (err) {
+      setTestResult({ ok: false, text: `测活提示：${err instanceof Error ? err.message : "CORS 或网络受限"}（仍可直接保存连接）` });
+    } finally {
+      setTesting(false);
+    }
+  }
   const update = <K extends keyof PublishConnectionInput>(key: K, value: PublishConnectionInput[K]) => setFields((current) => ({ ...current, [key]: value }));
   async function submit(event: React.FormEvent) {
     event.preventDefault();
@@ -535,7 +561,22 @@ function ConnectionDialog({ open, host, t, onOpenChange, onComplete }: DialogPro
         <h3 className="praxis-title">{t.text("credentialGroup")}<praxis-tip label={t.text("credentialGroup")} text={t.text("noCredentialHint")} /></h3>
         {mode === "quick" && canQuickSecret ? (
           <Field label="供应商 API Key">
-            <Input type="password" autoComplete="new-password" placeholder="sk-...（自动加密托管到组织密钥并签发授权）" value={apiKey} onChange={(event) => setApiKey(event.target.value)} required />
+            <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+              <Input type="password" autoComplete="new-password" placeholder="sk-...（自动加密托管到组织密钥并签发授权）" value={apiKey} onChange={(event) => setApiKey(event.target.value)} required />
+              <Button type="button" disabled={testing || !apiKey.trim() || !fields.upstream.trim()} onClick={() => void testUpstreamKey()}>
+                {testing ? "测试中..." : "测活"}
+              </Button>
+            </div>
+            {testResult ? (
+              <div style={{ marginTop: "6px", fontSize: "12px", color: testResult.ok ? "#047857" : "#b45309" }} role="status">
+                <div>{testResult.text}</div>
+                {testResult.models?.length ? (
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: "4px", marginTop: "4px" }}>
+                    {testResult.models.map((m) => <Code key={m}>{m}</Code>)}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
           </Field>
         ) : (
           <>
@@ -809,6 +850,18 @@ function RouteDialog({ open, initialRoute, host, t, onOpenChange, onComplete }: 
           onPick: value => update("upstreamModel", value) }} /></Field>
 
         <h3>{t.text("routingPolicyColumn")}</h3>
+        <div style={{ gridColumn: "1 / -1", display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" }}>
+          <span style={{ fontSize: "12px", color: "#64748b" }}>策略模板：</span>
+          <Button type="button" variant="ghost" onClick={() => updatePolicy({ strategy: "primary", targets: [], fallbacks: [] })}>单主路由</Button>
+          <Button type="button" variant="ghost" onClick={() => addFallback()}>+ 高可用主备故障切换</Button>
+          <Button type="button" variant="ghost" onClick={() => updatePolicy({
+            strategy: "weighted",
+            targets: [
+              { connectionKey: fields.connectionKey, connectionRevision: fields.connectionRevision, pricingRevision: fields.pricingRevision, protocol: fields.protocol, upstreamModel: fields.upstreamModel, weight: 80 },
+              { connectionKey: fields.connectionKey, connectionRevision: fields.connectionRevision, pricingRevision: fields.pricingRevision, protocol: fields.protocol, upstreamModel: fields.upstreamModel, weight: 20 },
+            ],
+          })}>80/20 灰度权重</Button>
+        </div>
         <Field label={t.text("routingStrategy")}>
           <Select
             value={policy.strategy ?? "primary"}
