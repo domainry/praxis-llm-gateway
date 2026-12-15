@@ -486,10 +486,32 @@ func catalogPrincipal(request *http.Request) (domain.CatalogPrincipal, error) {
 	if !ok || !principal.Known || !principal.HasPermission(domain.CapabilityCatalogRead) {
 		return domain.CatalogPrincipal{}, domain.ErrForbidden
 	}
+	var orgIDs []string
+	if strings.TrimSpace(principal.OrgID) != "" {
+		orgIDs = append(orgIDs, strings.TrimSpace(principal.OrgID))
+	}
+	ancestorOrgIDs := make([]string, 0, len(principal.OrgScopeIDs))
+	for _, id := range principal.OrgScopeIDs {
+		if trimmed := strings.TrimSpace(id); trimmed != "" {
+			ancestorOrgIDs = append(ancestorOrgIDs, trimmed)
+		}
+	}
+	roles := make([]string, 0, len(principal.Roles)+1)
+	if strings.TrimSpace(principal.RoleKey) != "" {
+		roles = append(roles, strings.TrimSpace(principal.RoleKey))
+	}
+	for _, r := range principal.Roles {
+		if key := strings.TrimSpace(r.Key); key != "" {
+			roles = append(roles, key)
+		}
+	}
 	value := domain.CatalogPrincipal{
 		TenantID: principal.TenantID, SubjectID: principal.UserID,
 		AuthorizationRevision: principal.AuthorizationRevision,
 		Capabilities:          map[string]struct{}{domain.CapabilityCatalogRead: {}},
+		OrgIDs:                orgIDs,
+		AncestorOrgIDs:        ancestorOrgIDs,
+		Roles:                 roles,
 	}
 	if value.Validate() != nil {
 		return domain.CatalogPrincipal{}, domain.ErrForbidden

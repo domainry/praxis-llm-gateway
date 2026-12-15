@@ -111,9 +111,21 @@ func (authenticator *Authenticator) Authenticate(
 		principal.Assurance != runtimeidentity.RuntimeKeyAssurance {
 		return domain.RuntimePrincipal{}, domain.ErrForbidden
 	}
+	var orgIDs []string
+	if strings.TrimSpace(principal.Authorization.OrgID) != "" {
+		orgIDs = append(orgIDs, strings.TrimSpace(principal.Authorization.OrgID))
+	}
+	ancestorOrgIDs := make([]string, 0, len(principal.Authorization.OrgScopeIDs))
+	for _, id := range principal.Authorization.OrgScopeIDs {
+		if trimmed := strings.TrimSpace(id); trimmed != "" {
+			ancestorOrgIDs = append(ancestorOrgIDs, trimmed)
+		}
+	}
 	return domain.RuntimePrincipal{
 		Type: domain.PrincipalRuntime, TenantID: principal.TenantID, UserID: principal.UserID,
 		RuntimeID: principal.RuntimeID, AuthorizationRevision: principal.Authorization.AuthorizationRevision,
-		Capabilities: map[string]struct{}{domain.CapabilityInvoke: {}},
+		Capabilities:   map[string]struct{}{domain.CapabilityInvoke: {}},
+		OrgIDs:         orgIDs,
+		AncestorOrgIDs: ancestorOrgIDs,
 	}, nil
 }
