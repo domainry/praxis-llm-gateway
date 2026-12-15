@@ -3,7 +3,7 @@ import { modelAudience, type PraxisModelHost } from "./contracts";
 export type ConnectionStatus = "active" | "revoked";
 export type PricingStatus = "published" | "retired";
 export type RouteStatus = "published" | "disabled";
-export type ModelProtocol = "openai_responses" | "openai_chat" | "anthropic_messages";
+export type ModelProtocol = "openai_responses" | "openai_chat" | "anthropic_messages" | "google_generate_content";
 export type AuthScheme = "bearer" | "x_api_key" | "custom_header";
 export type RoutingStrategy = "primary" | "weighted";
 export type OverrideScopeType = "organization" | "role" | "user";
@@ -142,7 +142,7 @@ const forbiddenAuthenticationHeaders = new Set([
   "proxy-authorization", "proxy-authenticate", "transfer-encoding", "upgrade", "forwarded",
   "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto",
 ]);
-const protocols = new Set<ModelProtocol>(["openai_responses", "openai_chat", "anthropic_messages"]);
+const protocols = new Set<ModelProtocol>(["openai_responses", "openai_chat", "anthropic_messages", "google_generate_content"]);
 const authSchemes = new Set<AuthScheme>(["bearer", "x_api_key", "custom_header"]);
 
 export function listCatalog(host: PraxisModelHost, cursor?: string, signal?: AbortSignal, limit = 20): Promise<CursorPage<CatalogRoute>> {

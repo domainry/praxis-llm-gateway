@@ -183,6 +183,8 @@ func (inspection *streamInspection) observe(eventName string, data []byte) error
 		return inspection.observeChat(data)
 	case domain.ProtocolAnthropic:
 		return inspection.observeAnthropic(eventName, data)
+	case domain.ProtocolGoogleGenerateContent:
+		return inspection.observeGoogle(data)
 	default:
 		return domain.ErrProviderResponse
 	}
@@ -310,6 +312,43 @@ func (inspection *streamInspection) captureAnthropicUsage(raw json.RawMessage, i
 	}
 	inspection.outputTokens = output
 	inspection.outputSeen = true
+	return nil
+}
+
+func (inspection *streamInspection) observeGoogle(data []byte) error {
+	fields, err := topLevelFields(data)
+	if err != nil {
+		return domain.ErrProviderResponse
+	}
+	if _, hasErr := fields["error"]; hasErr {
+		inspection.completed = true
+		return domain.ErrProviderRejected
+	}
+	if candidates, err := rawArray(fields["candidates"]); err == nil && len(candidates) > 0 {
+		inspection.outputEvents++
+		for _, cand := range candidates {
+			if obj, err := topLevelFields(cand); err == nil {
+				if finish, ok := requiredString(obj, "finishReason"); ok && finish != "" {
+					inspection.completed = true
+				}
+			}
+		}
+	}
+	if usageRaw, ok := fields["usageMetadata"]; ok {
+		if usageFields, err := topLevelFields(usageRaw); err == nil {
+			if in, okIn := nonNegativeInteger(usageFields["promptTokenCount"]); okIn {
+				inspection.inputTokens = in
+				inspection.inputSeen = true
+			}
+			if out, okOut := nonNegativeInteger(usageFields["candidatesTokenCount"]); okOut {
+				inspection.outputTokens = out
+				inspection.outputSeen = true
+			}
+			if cached, okCached := optionalNonNegativeInteger(usageFields, "cachedContentTokenCount"); okCached {
+				inspection.cacheReadTokens = cached
+			}
+		}
+	}
 	return nil
 }
 

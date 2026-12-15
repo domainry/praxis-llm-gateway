@@ -75,6 +75,18 @@ func (Meter) Inspect(protocol domain.Protocol, providerPath string, body []byte)
 		}
 	case domain.ProtocolAnthropic:
 		maximumField = "max_tokens"
+	case domain.ProtocolGoogleGenerateContent:
+		if _, ok := fields["max_output_tokens"]; ok {
+			maximumField = "max_output_tokens"
+		} else if genCfg, err := topLevelFields(fields["generationConfig"]); err == nil {
+			if rawMax, ok := genCfg["maxOutputTokens"]; ok {
+				fields["__google_max_output_tokens"] = rawMax
+				maximumField = "__google_max_output_tokens"
+			}
+		}
+		if maximumField == "" {
+			return domain.RequestFacts{}, domain.ErrInvalidRequest
+		}
 	default:
 		return domain.RequestFacts{}, domain.ErrInvalidRequest
 	}
@@ -234,6 +246,30 @@ func inspectContexts(protocol domain.Protocol, fields map[string]json.RawMessage
 				}
 			}
 		}
+	case domain.ProtocolGoogleGenerateContent:
+		contents, err := rawArray(fields["contents"])
+		if err != nil {
+			return nil, err
+		}
+		for _, entry := range contents {
+			obj, err := topLevelFields(entry)
+			if err != nil {
+				return nil, err
+			}
+			parts, err := rawArray(obj["parts"])
+			if err != nil {
+				continue
+			}
+			for _, part := range parts {
+				pObj, err := topLevelFields(part)
+				if err != nil {
+					return nil, err
+				}
+				if fnResp, ok := pObj["functionResponse"]; ok {
+					contexts = append(contexts, string(fnResp))
+				}
+			}
+		}
 	default:
 		return nil, errors.New("unsupported protocol")
 	}
@@ -373,6 +409,8 @@ func expectedPath(protocol domain.Protocol) string {
 		return "/v1/chat/completions"
 	case domain.ProtocolAnthropic:
 		return "/v1/messages"
+	case domain.ProtocolGoogleGenerateContent:
+		return "/v1beta/generateContent"
 	default:
 		return ""
 	}

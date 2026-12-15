@@ -656,7 +656,7 @@ function RouteDialog({ open, initialRoute, host, t, onOpenChange, onComplete }: 
             }
             setFields(makeInitial(source));
           } }} />}</Field>
-        <Field label={t.text("protocol")}><Select value={fields.protocol} onChange={(event) => update("protocol", event.target.value as ModelProtocol)} options={[{ value: "openai_responses", label: "OpenAI Responses" }, { value: "openai_chat", label: "OpenAI Chat" }, { value: "anthropic_messages", label: "Anthropic Messages" }]} /></Field>
+        <Field label={t.text("protocol")}><Select value={fields.protocol} onChange={(event) => update("protocol", event.target.value as ModelProtocol)} options={[{ value: "openai_responses", label: "OpenAI Responses" }, { value: "openai_chat", label: "OpenAI Chat" }, { value: "anthropic_messages", label: "Anthropic Messages" }, { value: "google_generate_content", label: "Google Generate Content" }]} /></Field>
         <h3>{t.text("targetGroup")}</h3>
         <Field label={t.text("connectionKey")}>{host.hasCapability(modelCapabilities.connections) ? <praxis-choice config={{
           label: t.text("connectionKey"), displayValue: fields.connectionKey, value: fields.connectionKey ? fields.connectionKey + "@" + fields.connectionRevision : "", required: true,
@@ -892,7 +892,7 @@ function details(item: DisplayItem, t: Translator): Array<[string, React.ReactNo
 }
 function dangerLabel(item: DisplayItem, t: Translator): string { return item.kind === "connections" ? t.text("revoke") : item.kind === "pricing" ? t.text("retire") : t.text("disable"); }
 function dangerCopy(item: Exclude<DisplayItem, { kind: "catalog" }>, t: Translator) { if (item.kind === "connections") return { title: t.text("revokeTitle"), description: t.text("revokeDescription"), confirm: t.text("confirmRevoke") }; if (item.kind === "pricing") return { title: t.text("retireTitle"), description: t.text("retireDescription"), confirm: t.text("confirmRetire") }; return { title: t.text("disableTitle"), description: t.text("disableDescription"), confirm: t.text("confirmDisable") }; }
-function protocolLabel(value: ModelProtocol): string { if (value === "openai_responses") return "OpenAI Responses"; if (value === "openai_chat") return "OpenAI Chat"; return "Anthropic Messages"; }
+function protocolLabel(value: ModelProtocol): string { if (value === "openai_responses") return "OpenAI Responses"; if (value === "openai_chat") return "OpenAI Chat"; if (value === "google_generate_content") return "Google Generate Content"; return "Anthropic Messages"; }
 function authLabel(value: AuthScheme, t: Translator): string { if (value === "bearer") return t.text("bearer"); if (value === "x_api_key") return t.text("xApiKey"); return t.text("customHeader"); }
 function safeHost(value: string): string { try { return new URL(value).host; } catch { return value; } }
 function validModel(value: string): boolean { return /^[A-Za-z0-9][A-Za-z0-9._:/@+\-]{0,255}$/.test(value); }

@@ -130,7 +130,7 @@ func managementFields(id string) []protocol.ManagementFieldPolicy {
 			field("/connection_key", protocol.ManagementContentOpaqueID, true, 191),
 			field("/connection_revision", protocol.ManagementContentOpaqueID, true, 191),
 			field("/pricing_revision", protocol.ManagementContentOpaqueID, true, 200),
-			enumeration("/protocol", true, string(domain.ProtocolOpenAIResponses), string(domain.ProtocolOpenAIChat), string(domain.ProtocolAnthropic)),
+			enumeration("/protocol", true, string(domain.ProtocolOpenAIResponses), string(domain.ProtocolOpenAIChat), string(domain.ProtocolAnthropic), string(domain.ProtocolGoogleGenerateContent)),
 			field("/upstream_model", protocol.ManagementContentPlainText, true, 256),
 		}
 	case "route.disable":

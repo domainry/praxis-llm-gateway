@@ -90,6 +90,7 @@ func NewModelDataPlane(config ModelDataPlaneConfig) (http.Handler, error) {
 	handler.mux.HandleFunc("POST /api/llm/routes/{routeKey}/v1/responses", handler.handle(domain.ProtocolOpenAIResponses, "/v1/responses"))
 	handler.mux.HandleFunc("POST /api/llm/routes/{routeKey}/v1/chat/completions", handler.handle(domain.ProtocolOpenAIChat, "/v1/chat/completions"))
 	handler.mux.HandleFunc("POST /api/llm/routes/{routeKey}/v1/messages", handler.handle(domain.ProtocolAnthropic, "/v1/messages"))
+	handler.mux.HandleFunc("POST /api/llm/routes/{routeKey}/v1beta/generateContent", handler.handle(domain.ProtocolGoogleGenerateContent, "/v1beta/generateContent"))
 	handler.mux.HandleFunc("/", func(response http.ResponseWriter, _ *http.Request) {
 		writeError(response, http.StatusNotFound, "not_found")
 	})

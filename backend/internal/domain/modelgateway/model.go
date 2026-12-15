@@ -77,9 +77,10 @@ func (principal RuntimePrincipal) ValidateInvoke() error {
 type Protocol string
 
 const (
-	ProtocolOpenAIResponses Protocol = "openai_responses"
-	ProtocolOpenAIChat      Protocol = "openai_chat"
-	ProtocolAnthropic       Protocol = "anthropic_messages"
+	ProtocolOpenAIResponses       Protocol = "openai_responses"
+	ProtocolOpenAIChat            Protocol = "openai_chat"
+	ProtocolAnthropic             Protocol = "anthropic_messages"
+	ProtocolGoogleGenerateContent Protocol = "google_generate_content"
 )
 
 type RouteDecision struct {
@@ -903,7 +904,7 @@ func (protocol Protocol) String() string { return string(protocol) }
 
 func (protocol Protocol) Valid() bool {
 	switch protocol {
-	case ProtocolOpenAIResponses, ProtocolOpenAIChat, ProtocolAnthropic:
+	case ProtocolOpenAIResponses, ProtocolOpenAIChat, ProtocolAnthropic, ProtocolGoogleGenerateContent:
 		return true
 	default:
 		return false
@@ -918,6 +919,8 @@ func (protocol Protocol) ProviderPath() string {
 		return "/v1/chat/completions"
 	case ProtocolAnthropic:
 		return "/v1/messages"
+	case ProtocolGoogleGenerateContent:
+		return "/v1beta/generateContent"
 	default:
 		return ""
 	}

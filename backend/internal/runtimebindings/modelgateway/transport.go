@@ -101,7 +101,13 @@ func (transport *Transport) ProbeUpstream(ctx context.Context, upstream string) 
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-	// Any non-5xx HTTP response (including 200/401/403/404/405) confirms DNS + TLS + HTTP upstream reachability.
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return true, resp.StatusCode, latency, "auth_required"
+	}
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusBadRequest {
+		return true, resp.StatusCode, latency, "model_or_path_error"
+	}
+	// Any non-5xx HTTP response confirms DNS + TLS + HTTP upstream reachability.
 	if resp.StatusCode >= http.StatusInternalServerError {
 		return false, resp.StatusCode, latency, "upstream_5xx"
 	}
@@ -397,6 +403,9 @@ func inspectProviderUsage(protocol domain.Protocol, body []byte) (int64, int64, 
 		return 0, 0, 0, 0, false
 	}
 	usage, ok := fields["usage"]
+	if !ok && protocol == domain.ProtocolGoogleGenerateContent {
+		usage, ok = fields["usageMetadata"]
+	}
 	if !ok {
 		return 0, 0, 0, 0, false
 	}
@@ -431,6 +440,14 @@ func inspectProviderUsage(protocol domain.Protocol, body []byte) (int64, int64, 
 			return 0, 0, 0, 0, false
 		}
 		return input, output, cacheRead, cacheCreation, true
+	case domain.ProtocolGoogleGenerateContent:
+		input, okInput := nonNegativeInteger(usageFields["promptTokenCount"])
+		output, okOutput := nonNegativeInteger(usageFields["candidatesTokenCount"])
+		cacheRead, okRead := optionalNonNegativeInteger(usageFields, "cachedContentTokenCount")
+		if !okInput || !okOutput || !okRead {
+			return 0, 0, 0, 0, false
+		}
+		return input, output, cacheRead, 0, true
 	default:
 		return 0, 0, 0, 0, false
 	}

@@ -178,6 +178,34 @@ func streamOutputFragments(protocol domain.Protocol, event []byte) ([][]byte, er
 			return nil, nil
 		}
 		return stringFragments(deltaFields, "text", "partial_json"), nil
+	case domain.ProtocolGoogleGenerateContent:
+		candidates, candErr := rawArray(fields["candidates"])
+		if candErr != nil {
+			return nil, nil
+		}
+		var fragments [][]byte
+		for _, cand := range candidates {
+			cFields, err := topLevelFields(cand)
+			if err != nil {
+				continue
+			}
+			contentFields, err := topLevelFields(cFields["content"])
+			if err != nil {
+				continue
+			}
+			parts, err := rawArray(contentFields["parts"])
+			if err != nil {
+				continue
+			}
+			for _, part := range parts {
+				pFields, err := topLevelFields(part)
+				if err != nil {
+					continue
+				}
+				fragments = append(fragments, stringFragments(pFields, "text")...)
+			}
+		}
+		return fragments, nil
 	default:
 		return nil, domain.ErrProviderStream
 	}
