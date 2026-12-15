@@ -104,16 +104,19 @@ type ResolvedRouteOverride struct {
 }
 
 type RouteProbeTargetResult struct {
-	Role               string `json:"role"`
-	ConnectionKey      string `json:"connection_key"`
-	ConnectionRevision string `json:"connection_revision"`
-	Provider           string `json:"provider"`
-	Upstream           string `json:"upstream"`
-	UpstreamModel      string `json:"upstream_model"`
-	Reachable          bool   `json:"reachable"`
-	HTTPStatus         int    `json:"http_status"`
-	LatencyMillis      int64  `json:"latency_ms"`
-	ErrorClass         string `json:"error_class,omitempty"`
+	Role                string `json:"role"`
+	ConnectionKey       string `json:"connection_key"`
+	ConnectionRevision  string `json:"connection_revision"`
+	Provider            string `json:"provider"`
+	Upstream            string `json:"upstream"`
+	UpstreamModel       string `json:"upstream_model"`
+	Reachable           bool   `json:"reachable"`
+	HTTPStatus          int    `json:"http_status"`
+	LatencyMillis       int64  `json:"latency_ms"`
+	ErrorClass          string `json:"error_class,omitempty"`
+	CredentialValid     *bool  `json:"credential_valid,omitempty"`
+	TestInvokeStatus    string `json:"test_invoke_status,omitempty"`
+	TestInvokeLatencyMs int64  `json:"test_invoke_latency_ms,omitempty"`
 }
 
 type RouteProbeResult struct {

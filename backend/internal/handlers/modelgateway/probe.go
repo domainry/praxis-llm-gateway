@@ -14,6 +14,11 @@ type ProbeRouteCapabilities interface {
 	Now() time.Time
 }
 
+// CredentialedRouteProber optionally executes a real credentialed minimal test-invoke for M02.
+type CredentialedRouteProber interface {
+	ProbeTargetWithCredential(ctx context.Context, tenantID, routeKey string, target domain.ResolvedRouteTarget) (credentialValid bool, status string, latencyMs int64, errClass string)
+}
+
 func ProbeRoute(
 	ctx context.Context,
 	capabilities ProbeRouteCapabilities,
@@ -57,12 +62,13 @@ func ProbeRoute(
 		addCandidate(fb)
 	}
 
+	credProber, hasCredProber := capabilities.(CredentialedRouteProber)
 	results := make([]domain.RouteProbeTargetResult, 0, len(candidates))
 	for _, candidate := range candidates {
 		probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		reachable, statusCode, latencyMs, errClass := capabilities.ProbeUpstream(probeCtx, candidate.Upstream)
 		cancel()
-		results = append(results, domain.RouteProbeTargetResult{
+		item := domain.RouteProbeTargetResult{
 			Role:               candidate.Role,
 			ConnectionKey:      candidate.ConnectionKey,
 			ConnectionRevision: candidate.ConnectionRevision,
@@ -73,7 +79,19 @@ func ProbeRoute(
 			HTTPStatus:         statusCode,
 			LatencyMillis:      latencyMs,
 			ErrorClass:         errClass,
-		})
+		}
+		if hasCredProber && reachable {
+			testCtx, testCancel := context.WithTimeout(ctx, 8*time.Second)
+			credOK, testStatus, testLat, testErr := credProber.ProbeTargetWithCredential(testCtx, principal.TenantID, decision.RouteKey, candidate)
+			testCancel()
+			item.CredentialValid = &credOK
+			item.TestInvokeStatus = testStatus
+			item.TestInvokeLatencyMs = testLat
+			if testErr != "" {
+				item.ErrorClass = testErr
+			}
+		}
+		results = append(results, item)
 	}
 	return domain.RouteProbeResult{
 		RouteKey:      decision.RouteKey,
