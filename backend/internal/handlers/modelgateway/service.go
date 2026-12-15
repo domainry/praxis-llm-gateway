@@ -102,8 +102,12 @@ func Invoke(
 	}
 	defer clear(providerBody)
 
+	allOrgIDs := make([]string, 0, len(input.Principal.OrgIDs)+len(input.Principal.AncestorOrgIDs))
+	allOrgIDs = append(allOrgIDs, input.Principal.OrgIDs...)
+	allOrgIDs = append(allOrgIDs, input.Principal.AncestorOrgIDs...)
 	admissionRequest := domain.AdmissionRequest{
 		RequestID: input.RequestID, TenantID: input.Principal.TenantID, UserID: input.Principal.UserID,
+		OrgIDs: allOrgIDs, RoleIDs: input.Principal.Roles,
 		RuntimeID: input.Principal.RuntimeID, RouteKey: route.RouteKey, RouteRevision: route.RouteRevision,
 		ConnectionKey: primary.ConnectionKey, ConnectionRevision: primary.ConnectionRevision,
 		Protocol: primary.Protocol, Provider: primary.Provider, ProviderModel: primary.UpstreamModel,

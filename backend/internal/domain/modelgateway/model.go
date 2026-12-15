@@ -467,6 +467,8 @@ type AdmissionRequest struct {
 	RequestID             string
 	TenantID              string
 	UserID                string
+	OrgIDs                []string
+	RoleIDs               []string
 	RuntimeID             string
 	RouteKey              string
 	RouteRevision         string

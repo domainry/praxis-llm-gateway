@@ -100,7 +100,7 @@ func (client *UsageClient) Admit(ctx context.Context, request domain.AdmissionRe
 		return domain.UsageAdmission{}, usageFailure("usage_invalid", false)
 	}
 	payload, err := json.Marshal(usageAdmissionPayload{
-		RequestID: request.RequestID, UserID: request.UserID, RuntimeID: request.RuntimeID,
+		RequestID: request.RequestID, UserID: request.UserID, OrgIDs: request.OrgIDs, RoleIDs: request.RoleIDs, RuntimeID: request.RuntimeID,
 		RouteKey: request.RouteKey, RouteRevision: request.RouteRevision,
 		ConnectionKey: request.ConnectionKey, ConnectionRevision: request.ConnectionRevision,
 		Protocol: string(request.Protocol), Provider: request.Provider, ProviderModel: request.ProviderModel,
@@ -253,6 +253,8 @@ func pricingPayload(value domain.PricingSnapshot) usagePricingPayload {
 type usageAdmissionPayload struct {
 	RequestID          string              `json:"request_id"`
 	UserID             string              `json:"user_id"`
+	OrgIDs             []string            `json:"org_ids,omitempty"`
+	RoleIDs            []string            `json:"role_ids,omitempty"`
 	RuntimeID          string              `json:"runtime_id"`
 	RouteKey           string              `json:"route_key"`
 	RouteRevision      string              `json:"route_revision"`
