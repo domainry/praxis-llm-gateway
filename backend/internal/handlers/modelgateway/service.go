@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"strconv"
 	"strings"
@@ -313,9 +314,33 @@ func Invoke(
 		if index+1 < len(plan) && !result.StreamStarted && ctx.Err() == nil {
 			unavailable := errors.Is(providerErr, domain.ErrProviderUnavailable)
 			if domain.ShouldFailoverTo(plan[index+1], result.HTTPStatus, timedOut, unavailable) {
+				observability.LogBizEvent(ctx, nil, slog.LevelWarn, "praxis-llm-gateway", "llm.upstream.failover", map[string]any{
+					"tenant_id":   input.Principal.TenantID,
+					"request_id":  input.RequestID,
+					"route_key":   route.RouteKey,
+					"provider":    candidate.Provider,
+					"next_provider": plan[index+1].Provider,
+					"http_status": result.HTTPStatus,
+					"stage":       "upstream_call",
+					"attempt":     index + 1,
+					"duration_ms": time.Since(started).Milliseconds(),
+					"retryable":   true,
+				})
 				continue
 			}
 		}
+		observability.LogBizEvent(ctx, nil, slog.LevelError, "praxis-llm-gateway", "llm.invoke.failed", map[string]any{
+			"tenant_id":   input.Principal.TenantID,
+			"request_id":  input.RequestID,
+			"route_key":   route.RouteKey,
+			"provider":    candidate.Provider,
+			"http_status": result.HTTPStatus,
+			"stage":       "upstream_call",
+			"error_code":  providerErr.Error(),
+			"attempt":     index + 1,
+			"duration_ms": time.Since(started).Milliseconds(),
+			"retryable":   false,
+		})
 		break
 	}
 	if tracer != nil {

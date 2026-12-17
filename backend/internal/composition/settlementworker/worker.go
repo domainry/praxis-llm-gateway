@@ -7,6 +7,7 @@ import (
 	"time"
 
 	domain "github.com/domainry/praxis-llm-gateway/internal/domain/modelgateway"
+	"github.com/domainry/praxis-llm-gateway/internal/observability"
 	handlers "github.com/domainry/praxis-llm-gateway/internal/handlers/modelgateway"
 )
 
@@ -124,16 +125,38 @@ func (worker *Worker) Run(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return nil
 		}
+		dispatchStart := time.Now()
 		result, err := worker.dispatch(ctx)
 		if ctx.Err() != nil {
 			return nil
 		}
 		delay := worker.config.PollInterval
 		if err != nil {
-			slog.Error("usage settlement dispatch failed")
+			observability.LogBizEvent(ctx, nil, slog.LevelError, "praxis-llm-gateway", "llm.settlement.dispatch_failed", map[string]any{
+				"stage":       "dispatch",
+				"batch_limit": worker.config.Dispatch.Limit,
+				"claimed":     result.Claimed,
+				"error_code":  err.Error(),
+				"duration_ms": time.Since(dispatchStart).Milliseconds(),
+				"backoff_ms":  worker.config.ErrorBackoff.Milliseconds(),
+				"retryable":   true,
+			})
 			delay = worker.config.ErrorBackoff
-		} else if result.Claimed == worker.config.Dispatch.Limit {
-			continue
+		} else {
+			if result.Failed > 0 || result.Retried > 0 {
+				observability.LogBizEvent(ctx, nil, slog.LevelWarn, "praxis-llm-gateway", "llm.settlement.batch_partial_failure", map[string]any{
+					"stage":       "settle",
+					"claimed":     result.Claimed,
+					"settled":     result.Settled,
+					"retried":     result.Retried,
+					"failed":      result.Failed,
+					"duration_ms": time.Since(dispatchStart).Milliseconds(),
+					"retryable":   result.Retried > 0,
+				})
+			}
+			if result.Claimed == worker.config.Dispatch.Limit {
+				continue
+			}
 		}
 		if err := worker.wait(ctx, delay); err != nil {
 			if ctx.Err() != nil || errors.Is(err, context.Canceled) {
