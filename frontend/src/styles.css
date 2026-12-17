@@ -67,6 +67,7 @@
 .pm-button--danger:hover:not(:disabled) { background: #962a24; }
 .pm-input { background: #fff; border: 1px solid #b9c5d6; border-radius: var(--praxis-control-radius, 8px); color: var(--pm-ink); min-height: 42px; padding: 8px 14px; width: 100%; box-shadow: 0 1px 2px rgba(23,25,28,.04); transition: border-color .15s, box-shadow .15s; }
 .pm-input:focus { border-color: var(--pm-brand); box-shadow: 0 0 0 3px rgba(126,162,255,.22); outline: 0; }
+.pm-input[aria-invalid="true"] { border-color: var(--pm-danger); box-shadow: 0 0 0 3px rgba(182,54,46,.14); }
 .pm-select { align-items: center; cursor: pointer; display: inline-flex; gap: 8px; justify-content: space-between; text-align: left; }
 .pm-select:focus-visible { border-color: var(--pm-brand); box-shadow: 0 0 0 3px rgba(126,162,255,.22); outline: 0; }
 .pm-select[data-disabled], .pm-select:disabled { background: var(--pm-soft); color: var(--pm-muted); cursor: not-allowed; opacity: .72; }

@@ -566,11 +566,25 @@ function ConnectionDialog({ open, host, t, onOpenChange, onComplete }: DialogPro
       if (!controller.signal.aborted) setTesting(false);
     }
   }
-  const update = <K extends keyof PublishConnectionInput>(key: K, value: PublishConnectionInput[K]) => setFields((current) => ({ ...current, [key]: value }));
+  const [invalidField, setInvalidField] = useState<"connectionKey" | "upstream" | "apiKey" | "header">();
+  const update = <K extends keyof PublishConnectionInput>(key: K, value: PublishConnectionInput[K]) => { setInvalidField(undefined); setFields((current) => ({ ...current, [key]: value })); };
   async function submit(event: React.FormEvent) {
     event.preventDefault();
+    setInvalidField(undefined);
+    const zh = t.locale === "zh-CN";
     const headerValid = fields.authScheme !== "custom_header" ? !fields.authHeaderName : validHeaderName(fields.authHeaderName);
-    if (!validIdentifier(fields.connectionKey) || !validIdentifier(fields.connectionRevision) || !validIdentifier(fields.provider) || !validHTTPSURL(fields.upstream) || !headerValid) {
+    if (!validIdentifier(fields.connectionKey)) {
+      setInvalidField("connectionKey");
+      mutation.markInvalid(zh ? "连接名称无效，请使用字母、数字、点、下划线或短横线。" : "Enter a valid connection key.");
+      return;
+    }
+    if (!validHTTPSURL(fields.upstream)) {
+      setInvalidField("upstream");
+      mutation.markInvalid(zh ? "上游地址无效，请填写以 https:// 开头的完整地址。" : "Enter a valid https:// upstream URL.");
+      return;
+    }
+    if (!validIdentifier(fields.connectionRevision) || !validIdentifier(fields.provider) || !headerValid) {
+      if (!headerValid) setInvalidField("header");
       mutation.markInvalid();
       return;
     }
@@ -578,7 +592,11 @@ function ConnectionDialog({ open, host, t, onOpenChange, onComplete }: DialogPro
     if (host.provisionSecretGrant) {
       if(mode==="existing"&&!validIdentifier(fields.credentialSecretId)){mutation.markInvalid();return;}
 
-      if (mode==="quick"&&!apiKey.trim() && !setup.current?.savedSecretId) { mutation.markInvalid(); return; }
+      if (mode==="quick"&&!apiKey.trim() && !setup.current?.savedSecretId) {
+        setInvalidField("apiKey");
+        mutation.markInvalid(zh ? "请填写供应商 API Key。" : "Enter a provider API key.");
+        return;
+      }
       await mutation.run(async () => {
         const attempt = setup.current ??= {id: crypto.randomUUID()};
         if(mode==="existing")attempt.savedSecretId=fields.credentialSecretId;
@@ -618,7 +636,7 @@ function ConnectionDialog({ open, host, t, onOpenChange, onComplete }: DialogPro
     await mutation.run(()=>publishConnection(host,input),onComplete);
   }
   return <Dialog open={open} onOpenChange={(next) => { if (!mutation.loading) onOpenChange(next); }}><DialogContent title={t.text("connectionDialogTitle")} description={t.text("connectionDialogDescription")} closeLabel={t.text("close")}>
-    <form className="pm-form pm-connect" onSubmit={submit}>
+    <form className="pm-form pm-connect" noValidate onSubmit={submit}>
       <div inert={Boolean(progress)} style={{display: "contents"}}>
       <div className="pm-form-grid">
       <Field label={t.text("provider")}>
@@ -647,8 +665,8 @@ function ConnectionDialog({ open, host, t, onOpenChange, onComplete }: DialogPro
           },
         }} />
       </Field>
-        <Field label={t.text("connectionKey")}><Input value={fields.connectionKey} onChange={(event) => setFields({ ...fields, connectionKey: event.target.value, credentialGrantId: "" })} required autoFocus /></Field>
-        <Field label={t.text("upstream")}><Input type="url" value={fields.upstream} onChange={(event) => { setApiKey(""); update("upstream", event.target.value); }} placeholder="https://" required /></Field>
+        <Field label={t.text("connectionKey")}><Input value={fields.connectionKey} aria-invalid={invalidField === "connectionKey" || undefined} onChange={(event) => { setInvalidField(undefined); setFields({ ...fields, connectionKey: event.target.value, credentialGrantId: "" }); }} required autoFocus /></Field>
+        <Field label={t.text("upstream")}><Input type="url" value={fields.upstream} aria-invalid={invalidField === "upstream" || undefined} onChange={(event) => { setApiKey(""); update("upstream", event.target.value); }} placeholder="https://" required /></Field>
       </div>
       {showModes && (
         <div className="pm-mode-tabs" role="tablist" aria-label={t.text("credentialMode")}
@@ -674,7 +692,7 @@ function ConnectionDialog({ open, host, t, onOpenChange, onComplete }: DialogPro
           <div className="pm-field pm-credential">
             <span className="praxis-title">{t.text("providerApiKey")}<praxis-tip label={t.text("providerApiKey")} text={t.text("noCredentialHint")} /></span>
             <div className="pm-credential-row">
-              <Input aria-label={t.text("providerApiKey")} type="password" autoComplete="new-password" placeholder="sk-…" value={apiKey} onChange={(event) => setApiKey(event.target.value)} required={!setup.current?.savedSecretId} />
+              <Input aria-label={t.text("providerApiKey")} aria-invalid={invalidField === "apiKey" || undefined} type="password" autoComplete="new-password" placeholder="sk-…" value={apiKey} onChange={(event) => { setInvalidField(undefined); setApiKey(event.target.value); }} required={!setup.current?.savedSecretId} />
               <Button type="button" disabled={testing || !apiKey.trim() || !fields.upstream.trim()} onClick={() => void testUpstreamKey()}>
                 {t.text(testing ? "testingConnection" : "testConnection")}
               </Button>
@@ -745,7 +763,7 @@ function PricingDialog({ open, host, t, onOpenChange, onComplete }: DialogProps)
     await mutation.run(() => publishPricing(host, input), onComplete);
   }
   return <Dialog open={open} onOpenChange={(next) => { if (!mutation.loading) onOpenChange(next); }}><DialogContent title={t.text("pricingDialogTitle")} description={t.text("pricingDialogDescription")} closeLabel={t.text("close")}>
-    <form className="pm-form" onSubmit={submit}>
+    <form className="pm-form" noValidate onSubmit={submit}>
       <PricePresets t={t} rates={amounts} currency={fields.currency} apply={preset=>{
         setAmounts(preset.rates);setConfirmed(false);
         setFields({...fields,pricingRevision:"price-"+preset.model+"-"+preset.condition+"-"+crypto.randomUUID().slice(0,8),
@@ -903,17 +921,17 @@ function RouteDialog({ open, initialRoute, host, t, onOpenChange, onComplete }: 
     event.preventDefault();
     const effectiveRevision = fields.routeRevision.trim() || autoRouteRevision(fields.expectedRevision + 1);
     const primary=policy.strategy==="weighted"?policy.targets?.[0]:fields;
-    if(!validIdentifier(fields.routeKey)){setSection("basic");mutation.markInvalid();return}
-    if(!primary||invalidTargets||invalidWeights||unavailable){setSection("pool");mutation.markInvalid();return}
+    if(!validIdentifier(fields.routeKey)){setSection("basic");mutation.markInvalid(zh ? "模型名称无效，请使用字母、数字、点、下划线或短横线。" : "Enter a valid model route name.");return}
+    if(!primary||invalidTargets||invalidWeights||unavailable){setSection("pool");mutation.markInvalid(zh ? "请先选择有效的供应商连接、模型与计价方案。" : "Select a valid provider connection, model, and price plan.");return}
     const identifiers = [fields.routeKey, effectiveRevision, primary.connectionKey, primary.connectionRevision];
     const valid = identifiers.every(validIdentifier) && validPricingIdentifier(primary.pricingRevision) && validModel(primary.upstreamModel) &&
       fields.maxRequestBytes > 0 && fields.maxRequestBytes <= 16 * 1024 * 1024 && fields.maxOutputTokens > 0 &&
       fields.maxRequestsPerMinute > 0 && fields.maxRequestsPerMinute <= 100000 && fields.maxConcurrentInvocations > 0 && fields.maxConcurrentInvocations <= 1000 &&
       fields.maxInvocationDurationMillis >= 1000 && fields.maxInvocationDurationMillis <= 300000 && nonNegativeInteger(fields.expectedRevision);
-    if(policy.accessRules?.some(rule=>rule.scopeType!=="all"&&!validIdentifier(rule.scopeId))){setSection("access");mutation.markInvalid();return;}
+    if(policy.accessRules?.some(rule=>rule.scopeType!=="all"&&!validIdentifier(rule.scopeId))){setSection("access");mutation.markInvalid(zh ? "请为每条权限规则选择有效的适用对象。" : "Select a valid target for each access rule.");return;}
     if (!valid || invalidTargets) {
       setSection("limits");
-      mutation.markInvalid(); return;
+      mutation.markInvalid(zh ? "调用限制必须为有效范围内的正整数（超时需在 1000–300000 毫秒之间）。" : "Enter valid positive integers within the allowed limits."); return;
     }
     await mutation.run(() => publishRoute(host, { ...fields,...bindingOf(primary), routeRevision: effectiveRevision }), onComplete);
   }
@@ -970,7 +988,7 @@ function RouteDialog({ open, initialRoute, host, t, onOpenChange, onComplete }: 
         {(["basic","pool","access","limits"] as const).map((key,i)=><Button key={key} type="button" variant="ghost" role="tab" aria-selected={section===key} onClick={()=>setSection(key)}>{(t.locale==="zh-CN"?["基本信息","路由规则","使用权限","调用限制"]:["General","Routing","Access","Limits"])[i]}</Button>)}
       </div>
       <div hidden={section!=="basic"}><div className="pm-form-grid">
-        <Field label={zh?"模型名称（Agent 调用）":"Model name (Agent)"}><Input value={fields.routeKey} readOnly={!!initialRoute} required placeholder="coding-pro" onChange={e=>update("routeKey",e.target.value)}/></Field>
+        <Field label={zh?"模型名称（Agent 调用）":"Model name (Agent)"}><Input value={fields.routeKey} readOnly={!!initialRoute} required aria-invalid={(mutation.invalid && !validIdentifier(fields.routeKey)) || undefined} placeholder="coding-pro" onChange={e=>update("routeKey",e.target.value)}/></Field>
         <Field label={t.text("protocol")}><Select value={fields.protocol} disabled={!!initialRoute} options={["openai_chat","openai_responses","anthropic_messages","google_generate_content"].map(value=>({value,label:protocolLabel(value as ModelProtocol)}))} onChange={e=>{
           const protocol=e.target.value as ModelProtocol;
           setFields(cur=>({...cur,protocol,routingPolicy:{strategy:"primary",accessRules:cur.routingPolicy?.accessRules},connectionKey:"",connectionRevision:"",pricingRevision:"",upstreamModel:""}));
@@ -1011,11 +1029,11 @@ function RouteDialog({ open, initialRoute, host, t, onOpenChange, onComplete }: 
 
       {!policy.accessRules?.length && <p>未授权时，成员无法调用此模型。</p>}</div>
       <div hidden={section!=="limits"}><div className="pm-form-grid">
-        <NumberField label={t.text("maxRequestBytes")} value={fields.maxRequestBytes} onChange={(value) => update("maxRequestBytes", value)} min={1} />
-        <NumberField label={t.text("maxOutputTokens")} value={fields.maxOutputTokens} onChange={(value) => update("maxOutputTokens", value)} min={1} />
-        <NumberField label={t.text("maxRequestsPerMinute")} value={fields.maxRequestsPerMinute} onChange={(value) => update("maxRequestsPerMinute", value)} min={1} />
-        <NumberField label={t.text("maxConcurrentInvocations")} value={fields.maxConcurrentInvocations} onChange={(value) => update("maxConcurrentInvocations", value)} min={1} />
-        <NumberField label={t.text("maxInvocationDuration")} value={fields.maxInvocationDurationMillis} onChange={(value) => update("maxInvocationDurationMillis", value)} min={1000} />
+        <NumberField label={t.text("maxRequestBytes")} value={fields.maxRequestBytes} onChange={(value) => update("maxRequestBytes", value)} min={1} invalid={mutation.invalid && !(fields.maxRequestBytes > 0 && fields.maxRequestBytes <= 16 * 1024 * 1024)} />
+        <NumberField label={t.text("maxOutputTokens")} value={fields.maxOutputTokens} onChange={(value) => update("maxOutputTokens", value)} min={1} invalid={mutation.invalid && !(fields.maxOutputTokens > 0)} />
+        <NumberField label={t.text("maxRequestsPerMinute")} value={fields.maxRequestsPerMinute} onChange={(value) => update("maxRequestsPerMinute", value)} min={1} invalid={mutation.invalid && !(fields.maxRequestsPerMinute > 0 && fields.maxRequestsPerMinute <= 100000)} />
+        <NumberField label={t.text("maxConcurrentInvocations")} value={fields.maxConcurrentInvocations} onChange={(value) => update("maxConcurrentInvocations", value)} min={1} invalid={mutation.invalid && !(fields.maxConcurrentInvocations > 0 && fields.maxConcurrentInvocations <= 1000)} />
+        <NumberField label={t.text("maxInvocationDuration")} value={fields.maxInvocationDurationMillis} onChange={(value) => update("maxInvocationDurationMillis", value)} min={1000} invalid={mutation.invalid && !(fields.maxInvocationDurationMillis >= 1000 && fields.maxInvocationDurationMillis <= 300000)} />
       </div>
       </div>
       <div hidden={section!=="pool"}><div className="pm-form-grid">
@@ -1160,7 +1178,7 @@ function DangerDialog({ target, host, t, onOpenChange, onComplete }: { target?: 
 interface DialogProps { open: boolean; host: PraxisModelHost; t: Translator; onOpenChange(open: boolean): void; onComplete(): void }
 
 function useMutation() {
-  const [state, setState] = useState<{ loading: boolean; error?: ApiFailure; invalid?: boolean }>({ loading: false });
+  const [state, setState] = useState<{ loading: boolean; error?: ApiFailure; invalid?: boolean; invalidMessage?: string }>({ loading: false });
   const mounted = useRef(true);
   useEffect(() => () => { mounted.current = false; }, []);
   return {
@@ -1170,14 +1188,14 @@ function useMutation() {
       try { await action(); if (mounted.current) { setState({ loading: false }); complete(); } }
       catch (error) { if (mounted.current) setState({ loading: false, error: asFailure(error) }); }
     },
-    markInvalid() { setState({ loading: false, invalid: true }); },
+    markInvalid(invalidMessage?: string) { setState({ loading: false, invalid: true, invalidMessage }); },
     reset() { setState({ loading: false }); },
   };
 }
 
 type MutationState = ReturnType<typeof useMutation>;
 function MutationError({ mutation, t }: { mutation: MutationState; t: Translator }) {
-  if (mutation.invalid) return <p className="pm-form-error" role="alert">{t.text("invalidForm")}</p>;
+  if (mutation.invalid) return <p className="pm-form-error" role="alert">{mutation.invalidMessage ?? t.text("invalidForm")}</p>;
   if (!mutation.error) return null;
   return <p className="pm-form-error" role="alert">{failureText(mutation.error, t)}</p>;
 }
@@ -1187,7 +1205,7 @@ function FormActions({ mutation, t, onCancel }: { mutation: MutationState; t: Tr
 function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
   return <label className="pm-field"><span className={hint ? "praxis-title" : undefined}>{label}{hint ? <praxis-tip label={label} text={hint} /> : null}</span>{children}</label>;
 }
-function NumberField({ label, value, onChange, min = 0 }: { label: string; value: number; onChange(value: number): void; min?: number }) { return <Field label={label}><Input type="number" inputMode="numeric" min={min} step={1} value={value} onChange={(event) => onChange(Number(event.target.value))} required /></Field>; }
+function NumberField({ label, value, onChange, min = 0, invalid }: { label: string; value: number; onChange(value: number): void; min?: number; invalid?: boolean }) { return <Field label={label}><Input type="number" inputMode="numeric" min={min} step={1} aria-invalid={invalid || undefined} value={value} onChange={(event) => onChange(Number(event.target.value))} required /></Field>; }
 function Summary({ label, value, tone }: { label: string; value: number; tone?: "success" | "warning" }) { return <div className={`pm-summary-item ${tone ? `pm-summary-item--${tone}` : ""}`}><span>{label}</span><strong>{value}</strong></div>; }
 function StateRow({ columns, text, action, onAction }: { columns: number; text: string; action?: string; onAction?(): void }) { return <tr><td colSpan={columns}><div className="pm-state">{text}{action && onAction ? <Button variant="ghost" onClick={onAction}>{action}</Button> : null}</div></td></tr>; }
 function Code({ children }: { children: React.ReactNode }) { return <span className="pm-code">{children}</span>; }
