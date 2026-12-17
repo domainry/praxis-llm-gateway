@@ -295,6 +295,11 @@ func Invoke(
 					"http.response.status_code": strconv.Itoa(result.HTTPStatus),
 					"llm.retry_count":           strconv.Itoa(index),
 					"llm.rate_limited":          strconv.FormatBool(result.HTTPStatus == 429),
+					"llm.streaming":             strconv.FormatBool(facts.Streaming),
+					"llm.stream_started":        strconv.FormatBool(result.StreamStarted),
+					"llm.stream_completed":      strconv.FormatBool(result.StreamCompleted),
+					"llm.ttft_ms":               strconv.FormatInt(result.FirstTokenMillis, 10),
+					"llm.cancelled":             strconv.FormatBool(errors.Is(ctx.Err(), context.Canceled) || errors.Is(providerErr, context.Canceled)),
 					"llm.timeout_stage": func() string {
 						if timedOut {
 							return "upstream_call"
@@ -343,24 +348,6 @@ func Invoke(
 		})
 		break
 	}
-	if tracer != nil {
-		tracer.Emit(observability.Span{
-			TraceID:      traceID,
-			SpanID:       routeSpanID,
-			ParentSpanID: edgeParentSpanID,
-			Name:         "llm_gateway.route",
-			Kind:         2,
-			StartTime:    invokeStarted,
-			EndTime:      time.Now().UTC(),
-			IsError:      providerErr != nil,
-			Attributes: map[string]string{
-				"praxis.tenant_id": input.Principal.TenantID,
-				"praxis.route_key": route.RouteKey,
-				"request.id":       input.RequestID,
-				"llm.retry_count":  strconv.Itoa(max(0, attemptsExecuted-1)),
-			},
-		})
-	}
 	if cancelProvider != nil {
 		defer cancelProvider()
 	}
@@ -399,7 +386,53 @@ func Invoke(
 		}
 		providerErr = domain.ErrProviderResponse
 	}
-	if completeErr := completeInvocation(ctx, capabilities, completion); completeErr != nil {
+	settlementStarted := time.Now().UTC()
+	completeErr := completeInvocation(ctx, capabilities, completion)
+	if tracer != nil {
+		tracer.Emit(observability.Span{
+			TraceID:      traceID,
+			SpanID:       observability.NewSpanID(),
+			ParentSpanID: routeSpanID,
+			Name:         "llm_gateway.usage_settlement",
+			Kind:         3,
+			StartTime:    settlementStarted,
+			EndTime:      time.Now().UTC(),
+			IsError:      completeErr != nil,
+			ErrorMessage: func() string {
+				if completeErr != nil {
+					return completeErr.Error()
+				}
+				return ""
+			}(),
+			Attributes: map[string]string{
+				"praxis.tenant_id":  input.Principal.TenantID,
+				"request.id":        input.RequestID,
+				"llm.outcome":       completion.Outcome,
+				"llm.usage_source":  completion.UsageSource,
+				"llm.usage.input_count":  strconv.FormatInt(completion.InputTokens, 10),
+				"llm.usage.output_count": strconv.FormatInt(completion.OutputTokens, 10),
+			},
+		})
+		tracer.Emit(observability.Span{
+			TraceID:      traceID,
+			SpanID:       routeSpanID,
+			ParentSpanID: edgeParentSpanID,
+			Name:         "llm_gateway.route",
+			Kind:         2,
+			StartTime:    invokeStarted,
+			EndTime:      time.Now().UTC(),
+			IsError:      providerErr != nil || completeErr != nil,
+			Attributes: map[string]string{
+				"praxis.tenant_id": input.Principal.TenantID,
+				"praxis.route_key": route.RouteKey,
+				"request.id":       input.RequestID,
+				"llm.retry_count":  strconv.Itoa(max(0, attemptsExecuted-1)),
+				"llm.streaming":    strconv.FormatBool(facts.Streaming),
+				"llm.outcome":      completion.Outcome,
+			},
+		})
+	}
+	if completeErr != nil {
 		return result, errors.Join(domain.ErrSettlementPending, completeErr, providerErr)
 	}
 	if providerErr != nil {
