@@ -5,11 +5,40 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"os"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	domain "github.com/domainry/praxis-llm-gateway/internal/domain/modelgateway"
+	"github.com/domainry/praxis-llm-gateway/internal/observability"
 )
+
+var (
+	gatewayTracerOnce sync.Once
+	gatewayTracerInst *observability.Tracer
+)
+
+func gatewayTracer() *observability.Tracer {
+	gatewayTracerOnce.Do(func() {
+		if ep := strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT")); ep != "" {
+			gatewayTracerInst = observability.NewTracer("praxis-llm-gateway", "", "", ep)
+		}
+	})
+	return gatewayTracerInst
+}
+
+func extractIncomingSpanContext(headers map[string][]string) (traceID, parentSpanID string) {
+	for k, vals := range headers {
+		if strings.EqualFold(k, "traceparent") && len(vals) == 1 {
+			if sc, ok := observability.ParseTraceparent(vals[0]); ok {
+				return sc.TraceID, sc.SpanID
+			}
+		}
+	}
+	return observability.NewTraceID(), ""
+}
 
 type InvokeCapabilities interface {
 	Resolve(context.Context, domain.RuntimePrincipal, string, string) (domain.RouteDecision, error)
@@ -190,7 +219,17 @@ func Invoke(
 		providerContext context.Context
 		cancelProvider  context.CancelFunc
 	)
+	tracer := gatewayTracer()
+	invokeStarted := time.Now().UTC()
+	traceID, edgeParentSpanID := "", ""
+	routeSpanID := ""
+	if tracer != nil {
+		traceID, edgeParentSpanID = extractIncomingSpanContext(input.Headers)
+		routeSpanID = observability.NewSpanID()
+	}
+	attemptsExecuted := 0
 	for index, candidate := range plan {
+		attemptsExecuted++
 		bodyForCandidate := providerBody
 		var fallbackBody []byte
 		if index > 0 {
@@ -231,7 +270,40 @@ func Invoke(
 			AuthScheme: candidate.AuthScheme, AuthHeaderName: candidate.AuthHeaderName, Credential: credential, Streaming: facts.Streaming,
 		}, input.StreamSink)
 		credential.Destroy()
-		if ctx.Err() == nil && (providerErr == nil || result.HTTPStatus == 0 || result.HTTPStatus == 401 || result.HTTPStatus == 403 || result.HTTPStatus == 429 || result.HTTPStatus >= 500) {
+		timedOut := errors.Is(providerContext.Err(), context.DeadlineExceeded) || errors.Is(providerErr, context.DeadlineExceeded)
+		if tracer != nil {
+			tracer.Emit(observability.Span{
+				TraceID:      traceID,
+				SpanID:       observability.NewSpanID(),
+				ParentSpanID: routeSpanID,
+				Name:         "llm_gateway.upstream",
+				Kind:         3,
+				StartTime:    started.UTC(),
+				EndTime:      time.Now().UTC(),
+				IsError:      providerErr != nil,
+				ErrorMessage: func() string {
+					if providerErr != nil {
+						return providerErr.Error()
+					}
+					return ""
+				}(),
+				Attributes: map[string]string{
+					"praxis.tenant_id":          input.Principal.TenantID,
+					"praxis.route_key":          route.RouteKey,
+					"praxis.provider":           candidate.Provider,
+					"http.response.status_code": strconv.Itoa(result.HTTPStatus),
+					"llm.retry_count":           strconv.Itoa(index),
+					"llm.rate_limited":          strconv.FormatBool(result.HTTPStatus == 429),
+					"llm.timeout_stage": func() string {
+						if timedOut {
+							return "upstream_call"
+						}
+						return "none"
+					}(),
+				},
+			})
+		}
+		if ctx.Err() == nil && (providerErr == nil || ClassifyUpstreamFailure(result.HTTPStatus, timedOut) == FailureScopeProviderGlobal) {
 			history.record(route, candidate, capabilities.Now(), time.Since(started), providerErr != nil)
 		}
 		clear(fallbackBody)
@@ -239,13 +311,30 @@ func Invoke(
 			break
 		}
 		if index+1 < len(plan) && !result.StreamStarted && ctx.Err() == nil {
-			timedOut := errors.Is(providerContext.Err(), context.DeadlineExceeded) || errors.Is(providerErr, context.DeadlineExceeded)
 			unavailable := errors.Is(providerErr, domain.ErrProviderUnavailable)
 			if domain.ShouldFailoverTo(plan[index+1], result.HTTPStatus, timedOut, unavailable) {
 				continue
 			}
 		}
 		break
+	}
+	if tracer != nil {
+		tracer.Emit(observability.Span{
+			TraceID:      traceID,
+			SpanID:       routeSpanID,
+			ParentSpanID: edgeParentSpanID,
+			Name:         "llm_gateway.route",
+			Kind:         2,
+			StartTime:    invokeStarted,
+			EndTime:      time.Now().UTC(),
+			IsError:      providerErr != nil,
+			Attributes: map[string]string{
+				"praxis.tenant_id": input.Principal.TenantID,
+				"praxis.route_key": route.RouteKey,
+				"request.id":       input.RequestID,
+				"llm.retry_count":  strconv.Itoa(max(0, attemptsExecuted-1)),
+			},
+		})
 	}
 	if cancelProvider != nil {
 		defer cancelProvider()
