@@ -13,14 +13,23 @@ import (
 	"github.com/domainry/praxis-llm-gateway/internal/runtimebindings/modelgateway/netpolicy"
 )
 
-// The connection holds an origin only. Keep provider base paths consistent for listing and inference.
-func upstreamPath(host, path string) string {
+// The connection holds an origin (or controlled private base path). Keep provider base paths consistent for listing and inference.
+func upstreamPath(host, basePath, path string) string {
+	basePath = strings.TrimRight(strings.TrimSpace(basePath), "/")
+	if basePath != "" {
+		if strings.HasSuffix(basePath, "/v1") && strings.HasPrefix(path, "/v1/") {
+			return basePath + strings.TrimPrefix(path, "/v1")
+		}
+		return basePath + path
+	}
 	if strings.HasPrefix(path, "/v1/") {
 		switch host {
 		case "openrouter.ai":
 			return "/api" + path
 		case "dashscope.aliyuncs.com":
 			return "/compatible-mode" + path
+		case "ark.cn-beijing.volces.com":
+			return "/api/v3" + strings.TrimPrefix(path, "/v1")
 		}
 	}
 	return path
@@ -38,7 +47,7 @@ func (transport *Transport) DiscoverModels(ctx context.Context, in domain.ModelD
 	if err != nil {
 		return page, domain.ErrCredentialUnavailable
 	}
-	target.Path = upstreamPath(target.Hostname(), "/v1/models")
+	target.Path = upstreamPath(target.Hostname(), target.Path, "/v1/models")
 	query := target.Query()
 	google := in.Provider == "google" || in.Provider == "gemini"
 	switch {

@@ -219,6 +219,7 @@ func Run(options Options) error {
 		return err
 	}
 	history := &handlers.RouteHistory{}
+	monitoring.SetCircuitSource(history)
 	invocations := invocationOperations{history: history,
 		workspaces: workspaceClient, routes: routes, meter: modelgatewayruntime.Meter{}, contexts: contextClient,
 		usage: observedUsage, ledger: ledger, limiter: limiter, secrets: observedSecret, transport: transport, clock: clock,

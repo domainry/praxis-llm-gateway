@@ -116,6 +116,8 @@ func Invoke(
 		if len(plan) == 0 {
 			return domain.ProviderResult{}, domain.ErrRouteUnavailable
 		}
+	} else {
+		plan = history.filterHealthy(route, plan, capabilities.Now())
 	}
 	primary := plan[0]
 	// Admission fixes pricing for this request. A different price requires fresh admission.

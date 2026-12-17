@@ -393,7 +393,7 @@ export function parseConnection(value: unknown): ProviderConnection {
   const baseKeys = ["connection_key", "connection_revision", "provider", "upstream", "credential_secret_id", "credential_grant_id", "credential_purpose", "auth_scheme", "status", "revision"];
   const keys = "auth_header_name" in value ? [...baseKeys, "auth_header_name"] : baseKeys;
   if (!exactKeys(value, keys) || !validIdentifier(value.connection_key) || !validIdentifier(value.connection_revision) ||
-      !validIdentifier(value.provider) || !validHTTPSURL(value.upstream) || !validIdentifier(value.credential_secret_id) ||
+      !validIdentifier(value.provider) || !validUpstreamURL(value.upstream) || !validIdentifier(value.credential_secret_id) ||
       !validIdentifier(value.credential_grant_id) || value.credential_purpose !== "native_model_provider" ||
       !validAuthScheme(value.auth_scheme) || (value.status !== "active" && value.status !== "revoked") ||
       !positiveInteger(value.revision) || ("auth_header_name" in value && !validHeaderName(value.auth_header_name))) invalidResponse();
@@ -646,6 +646,14 @@ export function validHeaderName(value: unknown): value is string {
   return typeof value === "string" && headerNamePattern.test(value) && !forbiddenAuthenticationHeaders.has(value.toLowerCase());
 }
 export function validModel(value: string): boolean { return /^[A-Za-z0-9][A-Za-z0-9._:/@+\-]{0,255}$/.test(value); }
+export function validUpstreamURL(value: unknown): value is string {
+  if (typeof value !== "string" || value.length > 2048) return false;
+  try {
+    const parsed = new URL(value);
+    return (parsed.protocol === "https:" || parsed.protocol === "http:") && parsed.username === "" && parsed.password === "" &&
+      parsed.search === "" && parsed.hash === "" && parsed.hostname !== "";
+  } catch { return false; }
+}
 export function validHTTPSURL(value: unknown): value is string {
   if (typeof value !== "string" || value.length > 2048) return false;
   try {

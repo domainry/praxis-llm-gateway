@@ -43,9 +43,14 @@ type DependencySnapshotSource interface {
 type readFacts func(context.Context, time.Time) (monitoringdomain.Snapshot, error)
 type readDependencies func(time.Time) monitoringdomain.DependencyOutcomes
 
+type CircuitSnapshotSource interface {
+	CircuitSummary(time.Time) (total, open, halfOpen int, ejections, recoveries int64)
+}
+
 type Provider struct {
 	readFacts        readFacts
 	readDependencies readDependencies
+	circuits         CircuitSnapshotSource
 	now              func() time.Time
 }
 
@@ -81,6 +86,12 @@ func newProvider(facts readFacts, dependencies readDependencies) (*Provider, err
 	return &Provider{readFacts: facts, readDependencies: dependencies, now: func() time.Time { return time.Now().UTC() }}, nil
 }
 
+func (provider *Provider) SetCircuitSource(source CircuitSnapshotSource) {
+	if provider != nil {
+		provider.circuits = source
+	}
+}
+
 func (*Provider) Descriptor() contract.OwnerDescriptor {
 	return descriptor
 }
@@ -106,7 +117,7 @@ func (provider *Provider) Observe(ctx context.Context) (contract.OwnerObservatio
 		Queues: []contract.QueueObservation{settlementQueue(facts.DispatchSettlementsCapabilities, now)},
 		Dependencies: []contract.DependencyObservation{
 			providerDependency(facts.ActiveRoutes, facts.ProviderAttempts, now),
-			notConfiguredDependency("llm_gateway.provider_circuit", "circuit_breaker"),
+			circuitDependency(provider.circuits, now),
 			observedDependency("llm_gateway.secret", "secret_service", dependencies.Secret, now),
 			observedDependency("llm_gateway.usage", "usage_service", dependencies.Usage, now),
 		},
@@ -204,6 +215,29 @@ func observedDependency(key, kind string, facts monitoringdomain.OutcomeFacts, o
 	value.Meta = contract.AvailableMeta(observedAt, "gateway_dependency_outcomes", "availability", windowSeconds)
 	value.ErrorRatio = contract.Number(float64(facts.Bad) / float64(facts.Total))
 	value.State = dependencyState(facts)
+	return value
+}
+
+func circuitDependency(circuits CircuitSnapshotSource, observedAt time.Time) contract.DependencyObservation {
+	if circuits == nil {
+		return notConfiguredDependency("llm_gateway.provider_circuit", "circuit_breaker")
+	}
+	total, open, halfOpen, _, _ := circuits.CircuitSummary(observedAt)
+	value := contract.DependencyObservation{
+		Key: "llm_gateway.provider_circuit", Owner: ownerKey, Kind: "circuit_breaker", Required: false,
+		Meta: contract.AvailableMeta(observedAt, "gateway_circuit_breaker", "availability", windowSeconds),
+	}
+	switch {
+	case total == 0 || (open == 0 && halfOpen == 0):
+		value.ErrorRatio = contract.Number(0)
+		value.State = contract.DependencyAvailable
+	case open >= total:
+		value.ErrorRatio = contract.Number(1)
+		value.State = contract.DependencyUnavailable
+	default:
+		value.ErrorRatio = contract.Number(float64(open+halfOpen) / float64(total))
+		value.State = contract.DependencyDegraded
+	}
 	return value
 }
 

@@ -5,7 +5,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"math"
+	"net"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -267,10 +269,57 @@ func (label dnsLabel) hasValidShape() bool {
 	return label.hasValidBounds() && label.hasValidEdges()
 }
 
+func privateUpstreamsConfigured() bool {
+	return strings.EqualFold(strings.TrimSpace(os.Getenv("PRAXIS_MODEL_ALLOW_PRIVATE_UPSTREAMS")), "true") ||
+		strings.TrimSpace(os.Getenv("PRAXIS_MODEL_ALLOWED_PRIVATE_HOSTS")) != ""
+}
+
+func validPrivateBasePath(p string) bool {
+	if p == "" || p == "/" {
+		return true
+	}
+	return strings.HasPrefix(p, "/") && len(p) <= 128 && !strings.Contains(p, "..") && !strings.ContainsAny(p, " \t\r\n?\\#")
+}
+
 func ValidProviderOrigin(raw string) bool {
 	parsed, err := url.Parse(strings.TrimSpace(raw))
 	origin := providerOriginURL{parsed: parsed}
-	if err != nil || !origin.hasValidStructure() {
+	if err != nil || parsed == nil || parsed.Host == "" || !origin.hasNoCredentialsOrQuery() || parsed.RawPath != "" {
+		return false
+	}
+	if privateUpstreamsConfigured() {
+		if parsed.Scheme != "https" && parsed.Scheme != "http" {
+			return false
+		}
+		if !validPrivateBasePath(parsed.Path) {
+			return false
+		}
+		if port := parsed.Port(); port != "" {
+			if p, pErr := strconv.Atoi(port); pErr != nil || p < 1 || p > 65535 {
+				return false
+			}
+		}
+		host := strings.ToLower(strings.TrimSuffix(parsed.Hostname(), "."))
+		if host == "" || len(host) > 253 {
+			return false
+		}
+		if net.ParseIP(host) != nil {
+			return true
+		}
+		for _, segment := range strings.Split(host, ".") {
+			if !dnsLabel(segment).hasValidShape() {
+				return false
+			}
+			for _, character := range segment {
+				if (character >= 'a' && character <= 'z') || (character >= '0' && character <= '9') || character == '-' {
+					continue
+				}
+				return false
+			}
+		}
+		return true
+	}
+	if !origin.hasValidStructure() {
 		return false
 	}
 	host := dnsHost(strings.ToLower(strings.TrimSuffix(parsed.Hostname(), ".")))

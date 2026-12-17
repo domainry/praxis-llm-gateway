@@ -128,7 +128,7 @@ func (transport *Transport) Forward(ctx context.Context, request domain.Provider
 		return domain.ProviderResult{}, domain.ErrProviderUnavailable
 	}
 	target := *origin
-	target.Path = upstreamPath(origin.Hostname(), request.ProviderPath)
+	target.Path = upstreamPath(origin.Hostname(), origin.Path, request.ProviderPath)
 	httpRequest, err := http.NewRequestWithContext(ctx, request.Method, target.String(), bytes.NewReader(request.Body))
 	if err != nil {
 		return domain.ProviderResult{}, domain.ErrProviderUnavailable

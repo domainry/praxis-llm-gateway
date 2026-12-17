@@ -25,6 +25,7 @@ import {
   retirePricing,
   revokeConnection,
   validHTTPSURL,
+  validUpstreamURL,
   validHeaderName,
   validIdentifier,
   validModel,
@@ -511,14 +512,24 @@ function CreateDialog({ area, open, initialRoute, host, t, onOpenChange, onCompl
   return open && <RouteDialog open={open} initialRoute={initialRoute} host={host} t={t} onOpenChange={onOpenChange} onComplete={onComplete} />;
 }
 
-const llmProviderPresets: Array<{ label: string; provider: string; upstream: string; authScheme: AuthScheme; connectionKey: string }> = [
-  { label: "OpenAI", provider: "openai", upstream: "https://api.openai.com", authScheme: "bearer", connectionKey: "openai-main" },
-  { label: "Anthropic", provider: "anthropic", upstream: "https://api.anthropic.com", authScheme: "x_api_key", connectionKey: "anthropic-main" },
-  { label: "Google Gemini", provider: "google", upstream: "https://generativelanguage.googleapis.com", authScheme: "bearer", connectionKey: "gemini-main" },
-  { label: "DeepSeek", provider: "deepseek", upstream: "https://api.deepseek.com", authScheme: "bearer", connectionKey: "deepseek-main" },
-  { label: "OpenRouter", provider: "openrouter", upstream: "https://openrouter.ai", authScheme: "bearer", connectionKey: "openrouter-main" },
-  { label: "通义千问", provider: "qwen", upstream: "https://dashscope.aliyuncs.com", authScheme: "bearer", connectionKey: "qwen-main" },
+const llmProviderPresets: Array<{ label: string; provider: string; upstream: string; authScheme: AuthScheme; connectionKey: string; privateMode?: boolean }> = [
+  { label: "OpenAI（在线直连）", provider: "openai", upstream: "https://api.openai.com", authScheme: "bearer", connectionKey: "openai-main" },
+  { label: "Anthropic（在线直连）", provider: "anthropic", upstream: "https://api.anthropic.com", authScheme: "x_api_key", connectionKey: "anthropic-main" },
+  { label: "Google Gemini（在线直连）", provider: "google", upstream: "https://generativelanguage.googleapis.com", authScheme: "bearer", connectionKey: "gemini-main" },
+  { label: "DeepSeek（在线直连）", provider: "deepseek", upstream: "https://api.deepseek.com", authScheme: "bearer", connectionKey: "deepseek-main" },
+  { label: "通义千问 DashScope（在线直连）", provider: "qwen", upstream: "https://dashscope.aliyuncs.com", authScheme: "bearer", connectionKey: "qwen-main" },
+  { label: "火山引擎 Ark（在线直连）", provider: "volcengine", upstream: "https://ark.cn-beijing.volces.com", authScheme: "bearer", connectionKey: "volcengine-main" },
+  { label: "OpenRouter（聚合网关）", provider: "openrouter", upstream: "https://openrouter.ai", authScheme: "bearer", connectionKey: "openrouter-main" },
+  { label: "Verdent / OpenRouter 兼容聚合", provider: "openrouter-compat", upstream: "https://openrouter.ai", authScheme: "bearer", connectionKey: "aggregator-main" },
+  { label: "私有化 vLLM（内网部署）", provider: "vllm", upstream: "http://127.0.0.1:8000", authScheme: "bearer", connectionKey: "vllm-private", privateMode: true },
+  { label: "私有化 Ollama（内网部署）", provider: "ollama", upstream: "http://127.0.0.1:11434", authScheme: "bearer", connectionKey: "ollama-private", privateMode: true },
+  { label: "私有化 SGLang（内网部署）", provider: "sglang", upstream: "http://127.0.0.1:30000", authScheme: "bearer", connectionKey: "sglang-private", privateMode: true },
+  { label: "自建 OpenAI 兼容网关（私有化）", provider: "private-openai", upstream: "http://127.0.0.1:8080", authScheme: "bearer", connectionKey: "private-gateway", privateMode: true },
 ];
+const privateProviderSet = new Set(llmProviderPresets.filter((p) => p.privateMode).map((p) => p.provider));
+function validUpstreamForProvider(raw: string, provider: string): boolean {
+  return privateProviderSet.has(provider) ? validUpstreamURL(raw) : validHTTPSURL(raw);
+}
 
 function ConnectionDialog({ open, host, t, onOpenChange, onComplete }: DialogProps) {
 
@@ -578,9 +589,11 @@ function ConnectionDialog({ open, host, t, onOpenChange, onComplete }: DialogPro
       mutation.markInvalid(zh ? "连接名称无效，请使用字母、数字、点、下划线或短横线。" : "Enter a valid connection key.");
       return;
     }
-    if (!validHTTPSURL(fields.upstream)) {
+    if (!validUpstreamForProvider(fields.upstream, fields.provider)) {
       setInvalidField("upstream");
-      mutation.markInvalid(zh ? "上游地址无效，请填写以 https:// 开头的完整地址。" : "Enter a valid https:// upstream URL.");
+      mutation.markInvalid(privateProviderSet.has(fields.provider)
+        ? (zh ? "私有化上游地址无效，请填写以 http:// 或 https:// 开头的内网服务地址（支持端口与路径前缀）。" : "Enter a valid http:// or https:// private upstream URL.")
+        : (zh ? "上游地址无效，请填写以 https:// 开头的完整地址。" : "Enter a valid https:// upstream URL."));
       return;
     }
     if (!validIdentifier(fields.connectionRevision) || !validIdentifier(fields.provider) || !headerValid) {
@@ -988,8 +1001,8 @@ function RouteDialog({ open, initialRoute, host, t, onOpenChange, onComplete }: 
       }}/></Field>
       {target.connectionKey&&connections.items&&!connection&&<p role="alert">{zh?"此供应商连接已不可用，请重新选择。":"Select an active provider connection."}</p>}
       <Field key={connectionId(target)} label={label}><praxis-choice config={{
-        label,required:true,value:target.upstreamModel,disabled:!connection,
-        placeholder:!connection?(zh?"先选择供应商连接":"Choose a connection"):undefined,
+        label,required:true,custom:true,value:target.upstreamModel,disabled:!connection,
+        placeholder:!connection?(zh?"先选择供应商连接":"Choose a connection"):(zh?"选择已拉取模型，或手动输入模型名（支持私有模型与 provider/model）":"Pick a discovered model or enter a custom model ID"),
         load:connection?async signal=>(await providerModels(host,connection,signal)).filter(validModel).map(value=>({value,label:value})):undefined,
         onPick:value=>pick({...bindingOf(target),upstreamModel:value,pricingRevision:value===target.upstreamModel?target.pricingRevision:""})
       }}/></Field>

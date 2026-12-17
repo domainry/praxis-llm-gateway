@@ -41,8 +41,15 @@ type Routes struct {
 	verifier ServicePrincipalVerifier
 	source   MonitoringSource
 	recorder DependencySnapshotSource
+	circuits CircuitSnapshotSource
 	now      func() time.Time
 	mux      *http.ServeMux
+}
+
+func (routes *Routes) SetCircuitSource(source CircuitSnapshotSource) {
+	if routes != nil {
+		routes.circuits = source
+	}
 }
 
 func NewRoutes(
@@ -155,6 +162,7 @@ func (routes *Routes) tenantHost(tenantID string) (modulehost.Host, error) {
 	if err != nil {
 		return nil, err
 	}
+	provider.SetCircuitSource(routes.circuits)
 	return ownerHost{provider: provider}, nil
 }
 
@@ -163,6 +171,7 @@ func (routes *Routes) installationHost() (modulehost.Host, error) {
 	if err != nil {
 		return nil, err
 	}
+	provider.SetCircuitSource(routes.circuits)
 	return ownerHost{provider: provider}, nil
 }
 
