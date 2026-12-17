@@ -95,7 +95,9 @@ func newControlWorkspaceClient(
 			pinned = append(pinned, address)
 		}
 	}
-	client := newPinnedServiceHTTPClient(host, port, pinned, dialer, ErrControlWorkspaceClientConfiguration)
+	client := newPinnedServiceHTTPClient(host, port, pinned, resolver, func(addr netip.Addr) bool {
+		return allowedInternalServiceAddress(addr, config.Development, developmentServiceHost)
+	}, dialer, ErrControlWorkspaceClientConfiguration)
 	return &ControlWorkspaceClient{endpoint: endpoint, tokens: tokens, client: client, now: time.Now}, nil
 }
 

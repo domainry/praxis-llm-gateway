@@ -83,7 +83,9 @@ func newUsageClient(
 			pinned = append(pinned, address)
 		}
 	}
-	client := newPinnedServiceHTTPClient(host, port, pinned, dialer, ErrUsageClientConfiguration)
+	client := newPinnedServiceHTTPClient(host, port, pinned, resolver, func(addr netip.Addr) bool {
+		return allowedInternalServiceAddress(addr, config.Development, developmentServiceHost)
+	}, dialer, ErrUsageClientConfiguration)
 	client.Timeout = usageClientRequestTimeout
 	return &UsageClient{endpoint: endpoint, tokens: tokens, client: client, now: time.Now}, nil
 }

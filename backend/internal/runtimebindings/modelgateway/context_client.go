@@ -79,7 +79,9 @@ func newContextClient(
 		}
 	}
 	client := newPinnedServiceHTTPClient(
-		host, port, pinned, dialer, ErrContextClientConfiguration,
+		host, port, pinned, resolver, func(addr netip.Addr) bool {
+			return allowedInternalServiceAddress(addr, config.Development, developmentServiceHost)
+		}, dialer, ErrContextClientConfiguration,
 	)
 	client.Timeout = 15 * time.Second
 	return &ContextClient{endpoint: endpoint, tokens: tokens, client: client, now: time.Now}, nil

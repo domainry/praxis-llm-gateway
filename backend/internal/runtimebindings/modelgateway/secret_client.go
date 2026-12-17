@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	domain "github.com/domainry/praxis-llm-gateway/internal/domain/modelgateway"
@@ -110,7 +111,9 @@ func newSecretClient(
 			pinned = append(pinned, address)
 		}
 	}
-	client := newPinnedServiceHTTPClient(host, port, pinned, dialer, ErrSecretClientConfiguration)
+	client := newPinnedServiceHTTPClient(host, port, pinned, resolver, func(addr netip.Addr) bool {
+		return allowedInternalServiceAddress(addr, config.Development, developmentServiceHost)
+	}, dialer, ErrSecretClientConfiguration)
 	return &SecretClient{endpoint: endpoint, tokens: tokens, client: client, now: time.Now}, nil
 }
 
@@ -337,9 +340,12 @@ func normalizeConfiguredDevelopmentHost(raw string) string {
 }
 
 type pinnedServiceDialer struct {
+	mu                 sync.RWMutex
 	host               string
 	port               string
 	addresses          []netip.Addr
+	resolver           IPResolver
+	allowAddress       func(netip.Addr) bool
 	dialer             NetworkDialer
 	configurationError error
 }
@@ -347,21 +353,66 @@ type pinnedServiceDialer struct {
 func (dialer *pinnedServiceDialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(address)
 	if dialer == nil || dialer.dialer == nil || err != nil || host != dialer.host || port != dialer.port ||
-		(network != "tcp" && network != "tcp4" && network != "tcp6") || len(dialer.addresses) == 0 {
+		(network != "tcp" && network != "tcp4" && network != "tcp6") {
+		return nil, dialer.configurationFailure()
+	}
+	dialer.mu.RLock()
+	current := append([]netip.Addr(nil), dialer.addresses...)
+	dialer.mu.RUnlock()
+	if len(current) == 0 {
 		return nil, dialer.configurationFailure()
 	}
 	var last error
-	for _, pinned := range dialer.addresses {
+	for _, pinned := range current {
 		connection, dialErr := dialer.dialer.DialContext(ctx, network, net.JoinHostPort(pinned.String(), dialer.port))
 		if dialErr == nil {
 			return connection, nil
 		}
 		last = dialErr
 	}
+	// If all pinned addresses failed (e.g. peer container/pod recreated with a new IP),
+	// re-resolve DNS and validate every address against the exact same allowlist policy.
+	if dialer.resolver != nil && dialer.allowAddress != nil && ctx.Err() == nil {
+		if refreshed, ok := dialer.refreshAddresses(ctx); ok {
+			for _, addr := range refreshed {
+				connection, dialErr := dialer.dialer.DialContext(ctx, network, net.JoinHostPort(addr.String(), dialer.port))
+				if dialErr == nil {
+					return connection, nil
+				}
+				last = dialErr
+			}
+		}
+	}
 	if last == nil {
 		last = dialer.configurationFailure()
 	}
 	return nil, last
+}
+
+func (dialer *pinnedServiceDialer) refreshAddresses(ctx context.Context) ([]netip.Addr, bool) {
+	addresses, err := dialer.resolver.LookupNetIP(ctx, "ip", dialer.host)
+	if err != nil || len(addresses) == 0 {
+		return nil, false
+	}
+	refreshed := make([]netip.Addr, 0, len(addresses))
+	seen := make(map[netip.Addr]struct{}, len(addresses))
+	for _, addr := range addresses {
+		addr = addr.Unmap()
+		if !dialer.allowAddress(addr) {
+			return nil, false
+		}
+		if _, exists := seen[addr]; !exists {
+			seen[addr] = struct{}{}
+			refreshed = append(refreshed, addr)
+		}
+	}
+	if len(refreshed) == 0 {
+		return nil, false
+	}
+	dialer.mu.Lock()
+	dialer.addresses = refreshed
+	dialer.mu.Unlock()
+	return refreshed, true
 }
 
 func (dialer *pinnedServiceDialer) configurationFailure() error {
@@ -375,13 +426,15 @@ func newPinnedServiceHTTPClient(
 	host string,
 	port string,
 	addresses []netip.Addr,
+	resolver IPResolver,
+	allowAddress func(netip.Addr) bool,
 	dialer NetworkDialer,
 	configurationError error,
 ) *http.Client {
 	roundTripper := &http.Transport{
 		Proxy: nil,
 		DialContext: (&pinnedServiceDialer{
-			host: host, port: port, addresses: addresses, dialer: dialer, configurationError: configurationError,
+			host: host, port: port, addresses: addresses, resolver: resolver, allowAddress: allowAddress, dialer: dialer, configurationError: configurationError,
 		}).DialContext,
 		ForceAttemptHTTP2:      true,
 		DisableCompression:     true,
