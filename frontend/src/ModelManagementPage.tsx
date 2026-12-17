@@ -749,44 +749,70 @@ function PricingDialog({ open, host, t, onOpenChange, onComplete }: DialogProps)
   const [confirmed,setConfirmed]=useState(false);
   const mutation = useMutation();
   useEffect(() => { if (!open) { setFields(empty);setAmounts(["","","0","0"]);setConfirmed(false); mutation.reset(); } }, [open]);
-  const update = <K extends keyof PublishPricingInput>(key: K, value: PublishPricingInput[K]) => {setConfirmed(false);setFields((current) => ({ ...current, [key]: value }));};
+  const [invalidField, setInvalidField] = useState<string>();
+  const update = <K extends keyof PublishPricingInput>(key: K, value: PublishPricingInput[K]) => {setConfirmed(false);setInvalidField(undefined);setFields((current) => ({ ...current, [key]: value }));};
   async function submit(event: React.FormEvent) {
     event.preventDefault();
-    const input={...fields,...providerRates(amounts)};
-    const rates = [
+    setInvalidField(undefined);
+    const zh = t.locale === "zh-CN";
+    const parsedRates = providerRates(amounts);
+    const input={...fields,...parsedRates};
+    const providerMicros = [
       input.inputProviderMicrosPerMillion, input.outputProviderMicrosPerMillion,
       input.cacheReadProviderMicrosPerMillion, input.cacheWriteProviderMicrosPerMillion,
+    ];
+    const badProviderIdx = providerMicros.findIndex((v) => !nonNegativeInteger(v));
+    if (badProviderIdx >= 0) {
+      setInvalidField(`provider-${badProviderIdx}`);
+      mutation.markInvalid(zh ? "供应商成本须为非负数字，最多保留 6 位小数（免费项请填 0）。" : "Provider rates must be non-negative numbers with up to 6 decimals (enter 0 for free).");
+      return;
+    }
+    const creditRates = [
       fields.inputCreditUnitsPerMillion, fields.outputCreditUnitsPerMillion,
       fields.cacheReadCreditUnitsPerMillion, fields.cacheWriteCreditUnitsPerMillion,
     ];
-    if (!confirmed || !validPricingIdentifier(fields.pricingRevision) || !rates.every(nonNegativeInteger) || fields.outputCreditUnitsPerMillion < 1) { mutation.markInvalid(); return; }
+    if (!creditRates.every(nonNegativeInteger) || fields.outputCreditUnitsPerMillion < 1) {
+      setInvalidField("credits");
+      mutation.markInvalid(zh ? "额度扣减须为非负整数，且输出额度至少为 1。" : "Credit rates must be non-negative integers, and output credit rate must be at least 1.");
+      return;
+    }
+    if (!validPricingIdentifier(fields.pricingRevision)) {
+      setInvalidField("pricingRevision");
+      mutation.markInvalid(zh ? "计价方案标识无效，请使用字母、数字、点、下划线或短横线。" : "Enter a valid pricing revision identifier.");
+      return;
+    }
+    if (!confirmed) {
+      setInvalidField("confirmed");
+      mutation.markInvalid(zh ? "请先勾选确认以上价格（包括所有零费率项）。" : "Confirm the pricing rates, including any zero-rate items, before publishing.");
+      return;
+    }
     await mutation.run(() => publishPricing(host, input), onComplete);
   }
   return <Dialog open={open} onOpenChange={(next) => { if (!mutation.loading) onOpenChange(next); }}><DialogContent title={t.text("pricingDialogTitle")} description={t.text("pricingDialogDescription")} closeLabel={t.text("close")}>
     <form className="pm-form" noValidate onSubmit={submit}>
       <PricePresets t={t} rates={amounts} currency={fields.currency} apply={preset=>{
-        setAmounts(preset.rates);setConfirmed(false);
+        setAmounts(preset.rates);setConfirmed(false);setInvalidField(undefined);
         setFields({...fields,pricingRevision:"price-"+preset.model+"-"+preset.condition+"-"+crypto.randomUUID().slice(0,8),
           currency:preset.currency,...suggestedCredits(preset.rates,1000)});
       }}/>
       <div className="pm-form-grid">
-        <Field label={t.text("currency")}><Select value={fields.currency} onChange={(event) => {setConfirmed(false);setFields({...fields,currency:event.target.value as "USD"|"CNY",inputCreditUnitsPerMillion:0,outputCreditUnitsPerMillion:0,cacheReadCreditUnitsPerMillion:0,cacheWriteCreditUnitsPerMillion:0})}} options={[{ value: "USD", label: t.text("usd") }, { value: "CNY", label: t.text("cny") }]} /></Field>
+        <Field label={t.text("currency")}><Select value={fields.currency} onChange={(event) => {setConfirmed(false);setInvalidField(undefined);setFields({...fields,currency:event.target.value as "USD"|"CNY",inputCreditUnitsPerMillion:0,outputCreditUnitsPerMillion:0,cacheReadCreditUnitsPerMillion:0,cacheWriteCreditUnitsPerMillion:0})}} options={[{ value: "USD", label: t.text("usd") }, { value: "CNY", label: t.text("cny") }]} /></Field>
         <h3>{t.text("providerRates")}</h3>
         {(["inputProviderRate","outputProviderRate","cacheReadProviderRate","cacheWriteProviderRate"] as const).map((key,index)=>
-          <Field key={key} label={t.text(key)}><Input value={amounts[index]} required inputMode="decimal" onChange={e=>{
-            setConfirmed(false);setAmounts(amounts.map((v,i)=>i===index?e.target.value:v));
+          <Field key={key} label={t.text(key)}><Input value={amounts[index]} required inputMode="decimal" aria-invalid={invalidField === `provider-${index}` || undefined} onChange={e=>{
+            setConfirmed(false);setInvalidField(undefined);setAmounts(amounts.map((v,i)=>i===index?e.target.value:v));
           }}/></Field>)}
         <h3>{t.text("creditRates")}</h3>
         <p style={{gridColumn:"1/-1"}}>{t.locale==="zh-CN"?"内部额度和供应商成本分别设置。预设美元价格按 1 USD = 1,000 额度建议，切换币种后请重新填写额度。":"Credit rates are independent of cost. USD presets suggest 1,000 credits per USD."}</p>
-        <NumberField label={t.text("inputCreditRate")} value={fields.inputCreditUnitsPerMillion} onChange={(value) => update("inputCreditUnitsPerMillion", value)} />
-        <NumberField label={t.text("outputCreditRate")} value={fields.outputCreditUnitsPerMillion} onChange={(value) => update("outputCreditUnitsPerMillion", value)} min={1} />
-        <NumberField label={t.text("cacheReadCreditRate")} value={fields.cacheReadCreditUnitsPerMillion} onChange={(value) => update("cacheReadCreditUnitsPerMillion", value)} />
-        <NumberField label={t.text("cacheWriteCreditRate")} value={fields.cacheWriteCreditUnitsPerMillion} onChange={(value) => update("cacheWriteCreditUnitsPerMillion", value)} />
-<details style={{gridColumn:"1 / -1"}}><summary style={{cursor:"pointer",paddingBlock:8}}>{host.locale==="zh-CN"?"高级设置":host.locale==="ja-JP"?"詳細設定":"Advanced settings"}</summary>
-        <Field label={t.text("pricingRevision")}><Input value={fields.pricingRevision} onChange={(event) => update("pricingRevision", event.target.value)} required /></Field>
+        <NumberField label={t.text("inputCreditRate")} value={fields.inputCreditUnitsPerMillion} onChange={(value) => update("inputCreditUnitsPerMillion", value)} invalid={invalidField === "credits" && !nonNegativeInteger(fields.inputCreditUnitsPerMillion)} />
+        <NumberField label={t.text("outputCreditRate")} value={fields.outputCreditUnitsPerMillion} onChange={(value) => update("outputCreditUnitsPerMillion", value)} min={1} invalid={invalidField === "credits" && (!nonNegativeInteger(fields.outputCreditUnitsPerMillion) || fields.outputCreditUnitsPerMillion < 1)} />
+        <NumberField label={t.text("cacheReadCreditRate")} value={fields.cacheReadCreditUnitsPerMillion} onChange={(value) => update("cacheReadCreditUnitsPerMillion", value)} invalid={invalidField === "credits" && !nonNegativeInteger(fields.cacheReadCreditUnitsPerMillion)} />
+        <NumberField label={t.text("cacheWriteCreditRate")} value={fields.cacheWriteCreditUnitsPerMillion} onChange={(value) => update("cacheWriteCreditUnitsPerMillion", value)} invalid={invalidField === "credits" && !nonNegativeInteger(fields.cacheWriteCreditUnitsPerMillion)} />
+<details style={{gridColumn:"1 / -1"}} open={invalidField === "pricingRevision" || undefined}><summary style={{cursor:"pointer",paddingBlock:8}}>{host.locale==="zh-CN"?"高级设置":host.locale==="ja-JP"?"詳細設定":"Advanced settings"}</summary>
+        <Field label={t.text("pricingRevision")}><Input value={fields.pricingRevision} aria-invalid={invalidField === "pricingRevision" || undefined} onChange={(event) => update("pricingRevision", event.target.value)} required /></Field>
 </details>
       </div>
-      <label><Checkbox required checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> {t.text("priceConfirm")}</label>
+      <label><Checkbox required aria-invalid={invalidField === "confirmed" || undefined} checked={confirmed} onChange={e=>{ setInvalidField(undefined); setConfirmed(e.target.checked); }}/> {t.text("priceConfirm")}</label>
       <MutationError mutation={mutation} t={t} /><FormActions mutation={mutation} t={t} onCancel={() => onOpenChange(false)} />
     </form>
   </DialogContent></Dialog>;
