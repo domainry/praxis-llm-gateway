@@ -352,6 +352,9 @@ func RouteConfigurationFingerprint(route RouteDefinition, expectedRevision int64
 		strconv.FormatInt(route.MaxConcurrentInvocations, 10),
 		strconv.FormatInt(route.MaxInvocationDurationMillis, 10), route.Status,
 	}
+	for _, g := range route.Grants {
+		fields = append(fields, g.ConnectionKey, g.ConnectionRevision, g.GrantID)
+	}
 	if !route.RoutingPolicy.IsEmpty() {
 		fields = append(fields, route.RoutingPolicy.CanonicalJSON())
 	}
@@ -526,6 +529,7 @@ func (pricing PricingRevisionRecord) Validate() error {
 }
 
 type RouteDefinition struct {
+	Grants                      []RouteGrant
 	TenantID                    string
 	RouteKey                    string
 	RouteRevision               string
@@ -603,6 +607,13 @@ func (route RouteDefinition) Validate() error {
 	if !route.hasValidUpstreamTarget() || !route.hasSupportedStatus() ||
 		!route.hasValidPayloadBounds() || !route.hasValidInvocationLimits() {
 		return ErrConfigurationInvalid
+	}
+	if len(route.RoutingPolicy.Targets) == 0 {
+		for _, fb := range route.RoutingPolicy.Fallbacks {
+			if fb.ConnectionKey == route.ConnectionKey && fb.UpstreamModel == route.UpstreamModel {
+				return ErrConfigurationInvalid
+			}
+		}
 	}
 	if err := route.RoutingPolicy.Validate(route.Protocol); err != nil {
 		return err

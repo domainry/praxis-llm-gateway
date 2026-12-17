@@ -252,6 +252,7 @@ func validPricingSnapshot(revision string) domain.PricingSnapshot {
 
 func validPublishRouteCommand(revision string, expected int64) PublishRouteCommand {
 	return PublishRouteCommand{
+		Grants:     []domain.RouteGrant{{ConnectionKey: "provider", ConnectionRevision: "connection-1", GrantID: "grant-" + revision}},
 		MutationID: "mutation-" + revision, RouteKey: "primary", RouteRevision: revision, ExpectedRevision: expected,
 		ConnectionKey: "provider", ConnectionRevision: "connection-1", PricingRevision: "pricing-1",
 		Protocol: domain.ProtocolOpenAIResponses, UpstreamModel: "gpt-5", MaxRequestBytes: 1024 * 1024,

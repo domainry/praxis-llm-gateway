@@ -48,15 +48,17 @@ type pricingResponse struct {
 }
 
 type publishRouteRequest struct {
-	RouteKey                    string          `json:"route_key"`
-	RouteRevision               string          `json:"route_revision"`
-	ConnectionKey               string          `json:"connection_key"`
-	ConnectionRevision          string          `json:"connection_revision"`
-	PricingRevision             string          `json:"pricing_revision"`
-	Protocol                    domain.Protocol `json:"protocol"`
-	UpstreamModel               string          `json:"upstream_model"`
-	MaxRequestBytes             int64           `json:"max_request_bytes"`
-	MaxOutputTokens             int64           `json:"max_output_tokens"`
+	PublisherOnly               bool                  `json:"publisher_only,omitempty"`
+	Grants                      []domain.RouteGrant   `json:"grants,omitempty"`
+	RouteKey                    string                `json:"route_key"`
+	RouteRevision               string                `json:"route_revision"`
+	ConnectionKey               string                `json:"connection_key"`
+	ConnectionRevision          string                `json:"connection_revision"`
+	PricingRevision             string                `json:"pricing_revision"`
+	Protocol                    domain.Protocol       `json:"protocol"`
+	UpstreamModel               string                `json:"upstream_model"`
+	MaxRequestBytes             int64                 `json:"max_request_bytes"`
+	MaxOutputTokens             int64                 `json:"max_output_tokens"`
 	MaxRequestsPerMinute        int64                 `json:"max_requests_per_minute"`
 	MaxConcurrentInvocations    int64                 `json:"max_concurrent_invocations"`
 	MaxInvocationDurationMillis int64                 `json:"max_invocation_duration_ms"`

@@ -22,7 +22,7 @@ const managementTestOrigin = "https://console.example.com"
 
 func TestManagementEndpointPoliciesAreCompleteAndBearerOnly(t *testing.T) {
 	policies, err := buildEndpointPolicies([]string{managementTestOrigin})
-	if err != nil || len(policies) != 11 {
+	if err != nil || len(policies) != 13 {
 		t.Fatalf("endpoint policy count = %d error=%v", len(policies), err)
 	}
 	if err := validateEndpointPolicies(policies); err != nil {
@@ -373,7 +373,7 @@ func TestManagementAllMutationRoutesReachTypedCapabilities(t *testing.T) {
 		},
 		{
 			name: "route publish", capability: domain.CapabilityRouteManage, path: managementBasePath + "/routes",
-			body:   `{"route_key":"primary","route_revision":"route-1","connection_key":"provider","connection_revision":"connection-1","pricing_revision":"pricing-1","protocol":"openai_responses","upstream_model":"gpt-5","max_request_bytes":1024,"max_output_tokens":128,"max_requests_per_minute":10,"max_concurrent_invocations":2,"max_invocation_duration_ms":1000}`,
+			body:   `{"grants":[{"connection_key":"provider","connection_revision":"connection-1","grant_id":"route-grant"}],"route_key":"primary","route_revision":"route-1","connection_key":"provider","connection_revision":"connection-1","pricing_revision":"pricing-1","protocol":"openai_responses","upstream_model":"gpt-5","max_request_bytes":1024,"max_output_tokens":128,"max_requests_per_minute":10,"max_concurrent_invocations":2,"max_invocation_duration_ms":1000}`,
 			status: http.StatusCreated, etag: `"1"`, calls: func(value *managementStoreStub) int { return value.publishRouteCalls },
 		},
 		{
@@ -721,5 +721,63 @@ func validManagementConnection(tenant, key, revision string) domain.ProviderConn
 		TenantID: tenant, ConnectionKey: key, ConnectionRevision: revision, Provider: "openai",
 		Upstream: "https://api.openai.com", CredentialSecretID: "secret-a", CredentialGrantID: "grant-a",
 		CredentialPurpose: "native_model_provider", AuthScheme: "bearer", Status: "active", Revision: 1,
+	}
+}
+
+type discoveryStub struct{ err error }
+
+func (stub discoveryStub) DiscoverModels(_ context.Context, input domain.ModelDiscovery) (domain.ModelPage, error) {
+	if input.Key != "provider-key-example" {
+		return domain.ModelPage{}, domain.ErrInvalidRequest
+	}
+	return domain.ModelPage{Models: []string{"example-model"}}, stub.err
+}
+func TestManagementDiscoveryRedactsAndRequiresAuthorization(t *testing.T) {
+	for _, tc := range []struct {
+		err    error
+		status int
+	}{{nil, 200}, {domain.ErrCredentialUnavailable, 422}, {errors.New("provider-key-example"), 502}} {
+		app := newManagementTestApplication(t, domain.CapabilityConnectionManage)
+		app.handler.(*managementHandler).discovery = discoveryStub{tc.err}
+		res := app.serve(managementRequest("POST", managementBasePath+"/connections/discover", `{"provider":"openai","upstream":"https://api.openai.com","api_key":"provider-key-example","auth_scheme":"bearer"}`))
+		if res.Code != tc.status || app.authorization.calls != 1 || strings.Contains(res.Body.String(), "provider-key-example") || app.store.publishConnectionCalls != 0 {
+			t.Fatal(res.Code, res.Body.String())
+		}
+	}
+}
+
+type syncModelsStub struct{ calls int }
+
+func (s *syncModelsStub) Discover(ctx context.Context, p domain.ManagementPrincipal, key, revision, cursor string) (domain.ModelPage, error) {
+	s.calls++
+	if p.TenantID != "tenant-a" || p.SubjectID != "user-a" || key != "main" || revision != "v1" || cursor != "after" {
+		return domain.ModelPage{}, domain.ErrInvalidRequest
+	}
+	return domain.ModelPage{Models: []string{"saved-model"}}, nil
+}
+func TestSyncStoredModels(t *testing.T) {
+	for _, extra := range []string{`,"upstream":"https://example.org"`, `,"api_key":"injected"`, `,"auth_scheme":"bearer"`, ""} {
+		app := newManagementTestApplication(t, domain.CapabilityConnectionManage)
+		h := app.handler.(*managementHandler)
+		h.discovery = discoveryStub{}
+		syncer := &syncModelsStub{}
+		h.savedDiscovery = syncer
+		res := app.serve(managementRequest("POST", managementBasePath+"/connections/discover", `{"connection_key":"main","connection_revision":"v1","cursor":"after"`+extra+"}"))
+		if extra != "" {
+			if res.Code != 400 || syncer.calls != 0 {
+				t.Fatal(res.Code, syncer.calls)
+			}
+		} else if res.Code != 200 || syncer.calls != 1 || !strings.Contains(res.Body.String(), "saved-model") {
+			t.Fatal(res.Code, res.Body.String())
+		}
+	}
+}
+
+func TestPublisherOnlyRouteUsesVerifiedSubject(t *testing.T) {
+	app := newManagementTestApplication(t, domain.CapabilityRouteManage)
+	body := `{"publisher_only":true,"grants":[{"connection_key":"provider","connection_revision":"connection-1","grant_id":"route-grant"}],"route_key":"primary","route_revision":"route-1","connection_key":"provider","connection_revision":"connection-1","pricing_revision":"pricing-1","protocol":"openai_responses","upstream_model":"gpt-5","max_request_bytes":1024,"max_output_tokens":128,"max_requests_per_minute":10,"max_concurrent_invocations":2,"max_invocation_duration_ms":1000}`
+	res := app.serve(managementRequest("POST", managementBasePath+"/routes", body))
+	if res.Code != 201 || !strings.Contains(res.Body.String(), `"scope_id":"user-a"`) {
+		t.Fatal(res.Code, res.Body.String())
 	}
 }

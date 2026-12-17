@@ -319,6 +319,9 @@ func TestPostgresMultiReplicaDistributedLimiterAndOutputCap(t *testing.T) {
 			totalCalls      = 10
 		)
 		route := domain.RouteDecision{
+			RoutingPolicy: domain.RoutingPolicy{
+				AccessRules: []domain.ModelAccessRule{{Effect: "allow", ScopeType: "user", ScopeID: "user-a", Status: "active"}},
+			},
 			TenantID:                    "tenant-e2e-cap",
 			RouteKey:                    "primary",
 			RouteRevision:               "route-rev-1",

@@ -146,7 +146,7 @@ func resolveBindingTarget(
 	ctx context.Context,
 	database *sql.DB,
 	renderer query.Renderer,
-	tenantID, role, connectionKey, connectionRevision, pricingRevision string,
+	tenantID, routeKey, routeRevision, role, connectionKey, connectionRevision, pricingRevision string,
 	protocol domain.Protocol,
 	upstreamModel string,
 	weight int,
@@ -161,7 +161,7 @@ func resolveBindingTarget(
 			qualifiedProjection("c", "provider"),
 			qualifiedProjection("c", "upstream_origin"),
 			qualifiedProjection("c", "credential_secret_id"),
-			qualifiedProjection("c", "credential_grant_id"),
+			qualifiedProjection("g", "credential_grant_id"),
 			qualifiedProjection("c", "credential_purpose"),
 			qualifiedProjection("c", "auth_scheme"),
 			qualifiedProjection("c", "auth_header_name"),
@@ -176,7 +176,13 @@ func resolveBindingTarget(
 			qualifiedProjection("p", "cache_read_credit_units_per_million"),
 			qualifiedProjection("p", "cache_write_credit_units_per_million"),
 		).
-		Join(query.InnerJoin(modelPricingRevisionTable, "p", query.EqualExpressions(
+		Join(query.InnerJoin(modelRouteGrantTable, "g", query.And(
+			query.EqualExpressions(query.QualifiedColumn("g", "tenant_id"), query.QualifiedColumn("c", "tenant_id")),
+			query.EqualExpressions(query.QualifiedColumn("g", "connection_key"), query.QualifiedColumn("c", "connection_key")),
+			query.EqualExpressions(query.QualifiedColumn("g", "connection_revision"), query.QualifiedColumn("c", "connection_revision")),
+			query.EqualValue(query.QualifiedColumn("g", "route_key"), routeKey),
+			query.EqualValue(query.QualifiedColumn("g", "route_revision"), routeRevision),
+		)), query.InnerJoin(modelPricingRevisionTable, "p", query.EqualExpressions(
 			query.QualifiedColumn("p", "tenant_id"), query.QualifiedColumn("c", "tenant_id"),
 		))).
 		Where(query.And(
@@ -246,7 +252,7 @@ func attachResolvedPolicy(
 	route.RoutingPolicy = policy
 	for _, target := range policy.Targets {
 		resolved, resolveErr := resolveBindingTarget(
-			ctx, database, renderer, route.TenantID, "weighted",
+			ctx, database, renderer, route.TenantID, route.RouteKey, route.RouteRevision, "weighted",
 			target.ConnectionKey, target.ConnectionRevision, target.PricingRevision,
 			target.Protocol, target.UpstreamModel, target.Weight, nil, true,
 		)
@@ -256,7 +262,7 @@ func attachResolvedPolicy(
 	}
 	for _, fb := range policy.Fallbacks {
 		resolved, resolveErr := resolveBindingTarget(
-			ctx, database, renderer, route.TenantID, "fallback",
+			ctx, database, renderer, route.TenantID, route.RouteKey, route.RouteRevision, "fallback",
 			fb.ConnectionKey, fb.ConnectionRevision, fb.PricingRevision,
 			fb.Protocol, fb.UpstreamModel, 0, fb.EffectiveStatuses(), fb.EffectiveOnTimeout(),
 		)
@@ -266,7 +272,7 @@ func attachResolvedPolicy(
 	}
 	for _, ov := range policy.Overrides {
 		resolved, resolveErr := resolveBindingTarget(
-			ctx, database, renderer, route.TenantID, "override",
+			ctx, database, renderer, route.TenantID, route.RouteKey, route.RouteRevision, "override",
 			ov.ConnectionKey, ov.ConnectionRevision, ov.PricingRevision,
 			ov.Protocol, ov.UpstreamModel, 100, nil, true,
 		)
@@ -311,7 +317,7 @@ func (reader *SQLConfigurationReader) LoadRouteForProbe(
 		return domain.RouteDecision{}, domain.ErrConfigurationUnavailable
 	}
 	primary, err := resolveBindingTarget(
-		ctx, reader.database, reader.renderer, tenantID, "primary",
+		ctx, reader.database, reader.renderer, tenantID, routeKey, routeRevision, "primary",
 		connKey, connRev, pricingRev, domain.Protocol(proto), upstreamModel, 100, nil, true,
 	)
 	if err != nil {

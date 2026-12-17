@@ -131,15 +131,6 @@ func Run(options Options) error {
 	clock := systemClock{}
 	transport := modelgatewayruntime.NewTransport()
 	defer transport.CloseIdleConnections()
-	management, err := modelgatewayhttp.NewManagement(modelgatewayhttp.Dependencies{
-		Authenticator: identity.Authenticator(), Authorization: identity.Authorization(),
-		Operations: managementOperations{writer: writer, reader: reader, prober: transport, clock: clock},
-		Auditor:    auditor, RateLimiter: rateLimiter, Clock: clock,
-		AllowedOrigins: origins, Development: identityConfig.Development,
-	})
-	if err != nil {
-		return err
-	}
 	frontendHandler, err := frontendmodule.NewRoutes()
 	if err != nil {
 		return err
@@ -227,9 +218,20 @@ func Run(options Options) error {
 	if err != nil {
 		return err
 	}
-	invocations := invocationOperations{
+	history := &handlers.RouteHistory{}
+	invocations := invocationOperations{history: history,
 		workspaces: workspaceClient, routes: routes, meter: modelgatewayruntime.Meter{}, contexts: contextClient,
 		usage: observedUsage, ledger: ledger, limiter: limiter, secrets: observedSecret, transport: transport, clock: clock,
+	}
+	management, err := modelgatewayhttp.NewManagement(modelgatewayhttp.Dependencies{
+		Authenticator: identity.Authenticator(), Authorization: identity.Authorization(),
+		Playground: invocations.Invoke, Discovery: transport, SavedDiscovery: savedModelDiscovery{reader, observedSecret, transport},
+		Operations: managementOperations{history: history, writer: writer, reader: reader, prober: transport, clock: clock},
+		Auditor:    auditor, RateLimiter: rateLimiter, Clock: clock,
+		AllowedOrigins: origins, Development: identityConfig.Development,
+	})
+	if err != nil {
+		return err
 	}
 	dataPlane, err := modelgatewayhttp.NewModelDataPlane(modelgatewayhttp.ModelDataPlaneConfig{
 		CanonicalOrigin: options.PublicOrigin,

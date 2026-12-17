@@ -94,3 +94,16 @@ func TestRoutingPolicyValidationRejectsProtocolMismatch(t *testing.T) {
 		t.Fatalf("expected valid policy, got %v", err)
 	}
 }
+
+func TestExecutionPlanDoesNotRevisitProviderTargets(t *testing.T) {
+	decision := RouteDecision{
+		RouteKey: "model-a", ConnectionKey: "primary", ConnectionRevision: "v1", UpstreamModel: "model-b",
+	}
+	primary := decision.PrimaryTarget()
+	backup := ResolvedRouteTarget{ConnectionKey: "backup", ConnectionRevision: "v1", UpstreamModel: "model-a"}
+	decision.ResolvedFallbacks = []ResolvedRouteTarget{backup, primary, backup}
+	plan := decision.ExecutionPlan("req-1", "user-1")
+	if len(plan) != 2 || plan[0].ConnectionKey != "primary" || plan[1].ConnectionKey != "backup" {
+		t.Fatalf("expected exactly one attempt per connection, got %d targets", len(plan))
+	}
+}

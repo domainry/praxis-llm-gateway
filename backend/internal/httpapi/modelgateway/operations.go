@@ -86,6 +86,7 @@ type RetirePricingCommand struct {
 }
 
 type PublishRouteCommand struct {
+	Grants                      []domain.RouteGrant
 	MutationID                  string
 	RouteKey                    string
 	RouteRevision               string

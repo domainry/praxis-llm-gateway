@@ -125,7 +125,7 @@ func buildRouteResolutionQuery(renderer query.Renderer, tenantID, routeKey, rout
 			qualifiedProjection("c", "upstream_origin"),
 			qualifiedProjection("r", "upstream_model"),
 			qualifiedProjection("c", "credential_secret_id"),
-			qualifiedProjection("c", "credential_grant_id"),
+			qualifiedProjection("g", "credential_grant_id"),
 			qualifiedProjection("c", "credential_purpose"),
 			qualifiedProjection("c", "auth_scheme"),
 			qualifiedProjection("c", "auth_header_name"),
@@ -137,6 +137,13 @@ func buildRouteResolutionQuery(renderer query.Renderer, tenantID, routeKey, rout
 			qualifiedProjection("r", "status"),
 		).
 		Join(
+			query.InnerJoin(modelRouteGrantTable, "g", query.And(
+				query.EqualExpressions(query.QualifiedColumn("g", "tenant_id"), query.QualifiedColumn("r", "tenant_id")),
+				query.EqualExpressions(query.QualifiedColumn("g", "route_key"), query.QualifiedColumn("r", "route_key")),
+				query.EqualExpressions(query.QualifiedColumn("g", "route_revision"), query.QualifiedColumn("r", "route_revision")),
+				query.EqualExpressions(query.QualifiedColumn("g", "connection_key"), query.QualifiedColumn("r", "connection_key")),
+				query.EqualExpressions(query.QualifiedColumn("g", "connection_revision"), query.QualifiedColumn("r", "connection_revision")),
+			)),
 			query.InnerJoin(modelProviderConnectionTable, "c", query.And(
 				query.EqualExpressions(query.QualifiedColumn("c", "tenant_id"), query.QualifiedColumn("r", "tenant_id")),
 				query.EqualExpressions(query.QualifiedColumn("c", "connection_key"), query.QualifiedColumn("r", "connection_key")),

@@ -1,6 +1,6 @@
 import type { Choice } from "./choice";
 import type { PraxisModelHost } from "./contracts";
-import { listRoutes, listCatalog, listPricing, listConnections, type ModelRoute, type CursorPage } from "./project-client";
+import { listRoutes, listCatalog, listPricing, listConnections, type CursorPage } from "./project-client";
 
 async function all<T>(read: (cursor?: string) => Promise<CursorPage<T>>, signal: AbortSignal) {
   const result: T[] = [];
@@ -25,7 +25,7 @@ export async function provideChoices(host: PraxisModelHost, kind: string, signal
   if (kind === "routes") {
     const routes = await all(cursor => listRoutes(host, cursor, signal), signal);
     return routes.filter(item => item.status === "published").map(item => ({
-      value: item.routeKey, label: item.routeKey, detail: item.upstreamModel + " · " + item.routeRevision,
+      value: item.routeKey, label: item.routeKey, detail: item.upstreamModel,
       meta: { routeRevision: item.routeRevision, connectionKey: item.connectionKey, connectionRevision: item.connectionRevision },
     }));
   }
@@ -34,7 +34,7 @@ export async function provideChoices(host: PraxisModelHost, kind: string, signal
     if (kind === "providers") return [...new Set(connections.map(item => item.provider))].map(value => ({ value, label: value }));
     return connections.map(item => ({
       value: item.connectionKey + "@" + item.connectionRevision, label: item.connectionKey,
-      detail: item.provider + " · " + item.connectionRevision + " · " + new URL(item.upstream).hostname,
+      detail: [item.provider, new URL(item.upstream).hostname, ...(connections.some(other => other !== item && other.connectionKey === item.connectionKey) ? [item.connectionRevision] : [])].join(" · "),
       meta: { connectionKey: item.connectionKey, connectionRevision: item.connectionRevision },
     }));
   }
@@ -46,12 +46,4 @@ export async function provideChoices(host: PraxisModelHost, kind: string, signal
     }));
   }
   throw new Error("unknown_choice");
-}
-
-export async function routeTemplates(host: PraxisModelHost, templates: Map<string, ModelRoute>, signal: AbortSignal) {
-  const routes = await all(cursor => listRoutes(host, cursor, signal), signal);
-  signal.throwIfAborted();
-  templates.clear();
-  for (const route of routes) templates.set(route.routeKey, route);
-  return routes.map(item => ({ value: item.routeKey, label: item.routeKey, detail: item.upstreamModel + " · " + item.routeRevision }));
 }

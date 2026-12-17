@@ -2,7 +2,9 @@ package modelgateway
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -32,18 +34,19 @@ type ProviderStreamCapabilities interface {
 }
 
 type InvokeInput struct {
-	Principal     domain.RuntimePrincipal
-	RequestID     string
-	WorkspaceID   string
-	RouteKey      string
-	RouteRevision string
-	Protocol      domain.Protocol
-	Method        string
-	ProviderPath  string
-	RawQuery      string
-	Headers       map[string][]string
-	Body          []byte
-	StreamSink    ProviderStreamCapabilities
+	PlaygroundPrompt string
+	Principal        domain.RuntimePrincipal
+	RequestID        string
+	WorkspaceID      string
+	RouteKey         string
+	RouteRevision    string
+	Protocol         domain.Protocol
+	Method           string
+	ProviderPath     string
+	RawQuery         string
+	Headers          map[string][]string
+	Body             []byte
+	StreamSink       ProviderStreamCapabilities
 }
 
 func Invoke(
@@ -82,18 +85,49 @@ func Invoke(
 	if err != nil || (facts.Streaming && input.StreamSink == nil) || !facts.MatchesRoute(route) {
 		return domain.ProviderResult{}, domain.ErrInvalidRequest
 	}
+	if input.Principal.Type == domain.PrincipalPlayground {
+		digest := fmt.Sprintf("%x", sha256.Sum256([]byte(input.PlaygroundPrompt)))
+		facts.Contexts = append(facts.Contexts, domain.ContextCandidate{ContextID: "prompt-" + input.RequestID, Source: domain.ContextPlayground, MediaType: "text/plain", Content: input.PlaygroundPrompt, Digest: digest})
+	}
 	for _, candidate := range facts.Contexts {
+		var actor *domain.PlaygroundActor
+		if candidate.Source == domain.ContextPlayground {
+			actor = &domain.PlaygroundActor{UserID: input.Principal.UserID}
+			if len(input.Principal.OrgIDs) > 0 {
+				actor.OrganizationID = input.Principal.OrgIDs[0]
+			}
+			if len(input.Principal.Roles) > 0 {
+				actor.RoleKey = input.Principal.Roles[0]
+			}
+		}
 		admission, admitErr := capabilities.AdmitContext(ctx, domain.ContextAdmissionRequest{
 			TenantID: input.Principal.TenantID, RuntimeID: input.Principal.RuntimeID,
 			WorkspaceID: input.WorkspaceID, RequestID: input.RequestID,
-			RouteKey: route.RouteKey, RouteRevision: route.RouteRevision, Candidate: candidate,
+			RouteKey: route.RouteKey, RouteRevision: route.RouteRevision, Candidate: candidate, Actor: actor,
 		})
 		if admitErr != nil || admission.Validate(candidate) != nil {
 			return rejectBeforeInvocation(ctx, capabilities, input, domain.InvocationContextDenied, domain.ErrContextRejected)
 		}
 	}
 	plan := route.ExecutionPlan(input.RequestID, input.Principal.UserID)
+	history := historyOf(capabilities)
+	if route.RoutingPolicy.Adaptive() && plan[0].Role == "primary" {
+		plan, _ = history.rank(route, plan, capabilities.Now())
+		if len(plan) == 0 {
+			return domain.ProviderResult{}, domain.ErrRouteUnavailable
+		}
+	}
 	primary := plan[0]
+	// Admission fixes pricing for this request. A different price requires fresh admission.
+	if route.RoutingPolicy.Adaptive() {
+		retry := plan[:1]
+		for _, candidate := range plan[1:] {
+			if candidate.Pricing == primary.Pricing {
+				retry = append(retry, candidate)
+			}
+		}
+		plan = retry
+	}
 
 	providerBody, err := capabilities.BindModel(input.Protocol, input.ProviderPath, input.Body, route.RouteKey, primary.UpstreamModel)
 	if err != nil || len(providerBody) == 0 || int64(len(providerBody)) > route.MaxRequestBytes {
@@ -174,6 +208,9 @@ func Invoke(
 			ConnectionRevision: candidate.ConnectionRevision, Purpose: candidate.CredentialPurpose,
 		})
 		if credErr != nil {
+			if ctx.Err() == nil {
+				history.record(route, candidate, capabilities.Now(), 0, true)
+			}
 			clear(fallbackBody)
 			if index+1 < len(plan) && ctx.Err() == nil && domain.ShouldFailoverTo(plan[index+1], 0, false, true) {
 				continue
@@ -184,6 +221,7 @@ func Invoke(
 			cancelProvider()
 		}
 		providerContext, cancelProvider = context.WithTimeout(ctx, time.Duration(route.MaxInvocationDurationMillis)*time.Millisecond)
+		started := time.Now()
 		result, providerErr = capabilities.Forward(providerContext, domain.ProviderRequest{
 			RequestID: input.RequestID, Protocol: candidate.Protocol, Method: input.Method,
 			ProviderPath: input.ProviderPath, RawQuery: input.RawQuery, Headers: cloneHeaders(input.Headers),
@@ -191,6 +229,9 @@ func Invoke(
 			AuthScheme: candidate.AuthScheme, AuthHeaderName: candidate.AuthHeaderName, Credential: credential, Streaming: facts.Streaming,
 		}, input.StreamSink)
 		credential.Destroy()
+		if ctx.Err() == nil && (providerErr == nil || result.HTTPStatus == 0 || result.HTTPStatus == 401 || result.HTTPStatus == 403 || result.HTTPStatus == 429 || result.HTTPStatus >= 500) {
+			history.record(route, candidate, capabilities.Now(), time.Since(started), providerErr != nil)
+		}
 		clear(fallbackBody)
 		if providerErr == nil {
 			break
@@ -338,7 +379,7 @@ func normalizeInput(input InvokeInput) InvokeInput {
 
 func validateInput(input InvokeInput) error {
 	principal := input.Principal
-	if principal.ValidateInvoke() != nil {
+	if principal.ValidateInvoke() != nil || (principal.Type == domain.PrincipalPlayground) != (strings.TrimSpace(input.PlaygroundPrompt) != "") {
 		return domain.ErrForbidden
 	}
 	if !domain.InvocationIdentifier(input.RequestID).IsValid() ||

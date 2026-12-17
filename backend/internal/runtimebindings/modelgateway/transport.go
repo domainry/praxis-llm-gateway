@@ -128,7 +128,7 @@ func (transport *Transport) Forward(ctx context.Context, request domain.Provider
 		return domain.ProviderResult{}, domain.ErrProviderUnavailable
 	}
 	target := *origin
-	target.Path = request.ProviderPath
+	target.Path = upstreamPath(origin.Hostname(), request.ProviderPath)
 	httpRequest, err := http.NewRequestWithContext(ctx, request.Method, target.String(), bytes.NewReader(request.Body))
 	if err != nil {
 		return domain.ProviderResult{}, domain.ErrProviderUnavailable
@@ -287,6 +287,9 @@ func providerAuthorization(request domain.ProviderRequest, credential []byte) (s
 		}
 	}
 	value := string(credential)
+	if request.Protocol == domain.ProtocolGoogleGenerateContent && request.AuthScheme == "bearer" && strings.TrimSuffix(request.Upstream, "/") == "https://generativelanguage.googleapis.com" {
+		return "X-Goog-Api-Key", value, nil
+	}
 	switch request.AuthScheme {
 	case "bearer":
 		return "Authorization", "Bearer " + value, nil

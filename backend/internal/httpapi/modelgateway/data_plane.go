@@ -45,18 +45,19 @@ type ProviderStreamCapabilities interface {
 }
 
 type InvokeInput struct {
-	Principal     domain.RuntimePrincipal
-	RequestID     string
-	WorkspaceID   string
-	RouteKey      string
-	RouteRevision string
-	Protocol      domain.Protocol
-	Method        string
-	ProviderPath  string
-	RawQuery      string
-	Headers       map[string][]string
-	Body          []byte
-	StreamSink    ProviderStreamCapabilities
+	PlaygroundPrompt string
+	Principal        domain.RuntimePrincipal
+	RequestID        string
+	WorkspaceID      string
+	RouteKey         string
+	RouteRevision    string
+	Protocol         domain.Protocol
+	Method           string
+	ProviderPath     string
+	RawQuery         string
+	Headers          map[string][]string
+	Body             []byte
+	StreamSink       ProviderStreamCapabilities
 }
 
 type InvokeFunction func(context.Context, InvokeInput) (domain.ProviderResult, error)

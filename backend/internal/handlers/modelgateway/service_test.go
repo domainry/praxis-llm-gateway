@@ -910,3 +910,40 @@ func (stub *streamSinkStub) Write(_ context.Context, chunk []byte) error {
 	stub.body = append(stub.body, chunk...)
 	return stub.err
 }
+
+func TestPlaygroundGuardBeforeUsageAndSettlement(t *testing.T) {
+	for _, reject := range []bool{true, false} {
+		sequence := []string{}
+		routes := &routeStub{sequence: &sequence, decision: validRoute()}
+		meter := &meterStub{sequence: &sequence, facts: domain.RequestFacts{Model: "primary", RequestedTokens: 256}}
+		usage := &usageStub{sequence: &sequence, admission: allowedAdmission()}
+		ledger := &ledgerStub{sequence: &sequence}
+		secrets := &secretStub{sequence: &sequence}
+		transport := &transportStub{sequence: &sequence, result: domain.ProviderResult{ReachedProvider: true, HTTPStatus: 200, InputTokens: 10, OutputTokens: 20, UsageSource: "provider_response", UsageTrusted: true, ProviderReference: "provider-ref", DurationMillis: 20}}
+		app := mustService(t, routes, meter, usage, ledger, secrets, transport)
+		guard := app.contexts.(*contextStub)
+		if reject {
+			guard.err = domain.ErrContextRejected
+		}
+		input := validInput()
+		input.Principal.Type = domain.PrincipalPlayground
+		input.PlaygroundPrompt = "private prompt"
+		if _, err := app.Invoke(t.Context(), input); !errors.Is(err, domain.ErrForbidden) {
+			t.Fatal(err)
+		}
+		input.Principal.Capabilities[domain.CapabilityRouteManage] = struct{}{}
+		input.Principal.OrgIDs = []string{"org-a"}
+		input.Principal.Roles = []string{"role-a"}
+		_, err := app.Invoke(t.Context(), input)
+		if guard.request.Validate() != nil || guard.request.Actor == nil || guard.request.Actor.UserID != "user-a" || guard.request.Actor.OrganizationID != "org-a" || guard.request.Actor.RoleKey != "role-a" || guard.request.Candidate.Content != input.PlaygroundPrompt {
+			t.Fatal("invalid prompt context", err)
+		}
+		if reject {
+			if !errors.Is(err, domain.ErrContextRejected) || ledger.attempt.RequestID != "" || secrets.value != nil || usage.request.RequestID != "" {
+				t.Fatal(err, sequence)
+			}
+		} else if err != nil || ledger.completion.InputTokens != 10 || ledger.completion.OutputTokens != 20 || ledger.completion.RequestID != input.RequestID || usage.request.UserID != "user-a" || usage.request.Pricing.PricingRevision != "pricing-rev-1" {
+			t.Fatal(err, sequence)
+		}
+	}
+}

@@ -368,6 +368,9 @@ func seedPricing(t *testing.T, host *databasehost.Host, value routeFixture) {
 
 func seedRoute(t *testing.T, host *databasehost.Host, value routeFixture) {
 	t.Helper()
+	execRouteBuilder(t, host, query.NewInsertBuilder(host.Renderer(), modelRouteGrantTable).
+		Columns("tenant_id", "route_key", "route_revision", "connection_key", "connection_revision", "credential_grant_id").
+		Values(value.tenantID, value.routeKey, value.routeRevision, value.connectionKey, value.connectionRevision, value.grantID))
 	builder := query.NewInsertBuilder(host.Renderer(), modelRouteTable).
 		Columns(
 			"tenant_id", "route_key", "route_revision", "connection_key", "connection_revision",

@@ -13,19 +13,30 @@ export const modelCapabilities = {
 export interface BrokerRequest {
   audience: typeof modelAudience;
   path: string;
+  errorPresentation?: "inline";
   init?: RequestInit;
 }
 
 export interface PraxisModelHost {
-  choices?: Partial<Record<"modelSecrets" | "modelGrants", import("./choice").ChoiceSource>>;
+  availablePages?:string[];
+  initialTab?:string|null;
+  openModelPage?(path:string,tab?:string):void;
+  modelSession?:string;
+  choices?: Partial<Record<"members" | "roles" | "organizations" | "playgroundWorkspaces" | "modelSecrets" | "modelGrants", import("./choice").ChoiceSource>>;
   locale: string;
   hasCapability(capability: string): boolean;
   request(input: BrokerRequest): Promise<Response>;
+  issueRouteGrant?(input: {
+    secretId: string; connectionKey: string; connectionRevision: string; routeKey: string; routeRevision: string; requestId?: string;
+  }): Promise<string>;
   provisionSecretGrant?(input: {
     name: string;
     kind: "provider_api_key" | "bearer_token" | "generic_credential";
+    setupId?: string;
+    savedSecretId?: string;
+    onSecretCreated?: (secretId: string) => void;
     secretValue: string;
-    purpose: "native_model_provider" | "git_repository";
+    purpose: "model_discovery";
     connectionKey: string;
     connectionRevision?: string;
     routeKey?: string;

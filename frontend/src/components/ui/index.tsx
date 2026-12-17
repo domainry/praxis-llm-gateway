@@ -1,5 +1,6 @@
 import * as AlertDialogPrimitive from "@radix-ui/react-alert-dialog";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
+import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import * as SelectPrimitive from "@radix-ui/react-select";
 import { Check, ChevronDown, MoreHorizontal, PanelRightClose, X } from "lucide-react";
 import React, {
@@ -346,46 +347,21 @@ export interface RowActionItem {
 
 export function RowActions({ actions, moreLabel, maxInline = 3 }: { actions: RowActionItem[]; moreLabel: string; maxInline?: number }) {
   const [open, setOpen] = useState(false);
-  const [menuStyle, setMenuStyle] = useState<React.CSSProperties>();
-  const rootRef = useRef<HTMLDivElement>(null);
-  const triggerRef = useRef<HTMLButtonElement>(null);
   const inline = actions.slice(0, maxInline);
   const overflow = actions.slice(maxInline);
 
   useEffect(() => {
     if (!open) return;
-    function onPointerDown(event: MouseEvent) {
-      if (rootRef.current && !rootRef.current.contains(event.target as Node)) setOpen(false);
+    function onScroll(event: Event) {
+      if (event.target instanceof Element && event.target.closest(".pm-row-actions-menu")) return;
+      setOpen(false);
     }
-    function onKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") setOpen(false);
-    }
-    function onScroll() { setOpen(false); }
-    document.addEventListener("mousedown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
     window.addEventListener("scroll", onScroll, true);
-    return () => {
-      document.removeEventListener("mousedown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener("scroll", onScroll, true);
-    };
+    return () => window.removeEventListener("scroll", onScroll, true);
   }, [open]);
-
-  function toggleMenu(event: React.MouseEvent<HTMLButtonElement>) {
-    event.stopPropagation();
-    if (open) { setOpen(false); return; }
-    const rect = triggerRef.current?.getBoundingClientRect();
-    if (rect && (rect.width > 0 || rect.height > 0)) {
-      setMenuStyle({ position: "fixed", top: rect.bottom + 4, right: Math.max(8, window.innerWidth - rect.right) });
-    } else {
-      setMenuStyle(undefined);
-    }
-    setOpen(true);
-  }
 
   return (
     <div
-      ref={rootRef}
       className="pm-row-actions"
       onClick={(event) => event.stopPropagation()}
       onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") event.stopPropagation(); }}
@@ -402,36 +378,38 @@ export function RowActions({ actions, moreLabel, maxInline = 3 }: { actions: Row
         </button>
       ))}
       {overflow.length > 0 && (
-        <div className="pm-row-actions-more">
-          <button
-            ref={triggerRef}
-            type="button"
-            className="pm-row-action-btn pm-row-action-btn--icon"
-            aria-label={moreLabel}
-            aria-haspopup="menu"
-            aria-expanded={open}
-            onClick={toggleMenu}
-          >
-            <MoreHorizontal aria-hidden="true" size={15} />
-          </button>
-          {open && (
-            <div className="pm-row-actions-menu" role="menu" style={menuStyle}>
+        <DropdownMenu.Root modal={false} open={open} onOpenChange={setOpen}>
+          <DropdownMenu.Trigger asChild>
+            <button type="button" className="pm-row-action-btn pm-row-action-btn--icon" aria-label={moreLabel}>
+              <MoreHorizontal aria-hidden="true" size={15} />
+            </button>
+          </DropdownMenu.Trigger>
+          <DropdownMenu.Portal>
+            <DropdownMenu.Content className="pm-row-actions-menu" align="end" sideOffset={4} collisionPadding={8}>
               {overflow.map((action) => (
-                <button
+                <DropdownMenu.Item
                   key={action.key}
-                  type="button"
-                  role="menuitem"
                   disabled={action.disabled}
                   className={`pm-row-actions-item${action.variant === "danger" ? " pm-row-actions-item--danger" : ""}`}
-                  onClick={(event) => { event.stopPropagation(); setOpen(false); action.onClick(); }}
+                  onSelect={() => action.onClick()}
                 >
                   {action.label}
-                </button>
+                </DropdownMenu.Item>
               ))}
-            </div>
-          )}
-        </div>
+            </DropdownMenu.Content>
+          </DropdownMenu.Portal>
+        </DropdownMenu.Root>
       )}
     </div>
   );
+}
+
+
+export function Checkbox({ className = "", ...props }: Omit<InputHTMLAttributes<HTMLInputElement>, "type">) {
+  return <input {...props} type="checkbox" className={`praxis-check ${className}`.trim()} />;
+}
+
+
+export function Textarea({ className = "", ...props }: React.TextareaHTMLAttributes<HTMLTextAreaElement>) {
+  return <textarea {...props} className={`pm-input ${className}`.trim()} />;
 }

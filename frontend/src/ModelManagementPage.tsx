@@ -1,4 +1,9 @@
-import { provideChoices, routeTemplates } from "./choices";
+import {connectionId,discoveryError,linkedModels,useRelations} from "./modelCenter";
+import { Checkbox } from "./components/ui";
+import {Playground} from "./Playground";
+import {PricePresets,providerRates,suggestedCredits} from "./pricing";
+import { BatchDialog, providerModels, useConnections, canBatch, type BatchSource } from "./BatchDialog";
+import { provideChoices } from "./choices";
 import { modelCapabilities } from "./contracts";
 import { type ColumnDef, flexRender, getCoreRowModel, useReactTable } from "@tanstack/react-table";
 import { ArrowLeft, ArrowRight, Plus, Search } from "lucide-react";
@@ -7,6 +12,7 @@ import type { ModelWorkArea, PraxisModelHost } from "./contracts";
 import { translator, type Translator } from "./i18n";
 import {
   ApiFailure,
+  discoverModels,discoveryDigest,
   disableRoute,
   listCatalog,
   listConnections,
@@ -21,6 +27,7 @@ import {
   validHTTPSURL,
   validHeaderName,
   validIdentifier,
+  validModel,
   validPricingIdentifier,
   type AuthScheme,
   type CatalogRoute,
@@ -72,6 +79,29 @@ export function ModelManagementPage({ host, area }: { host: PraxisModelHost; are
     setStatus("");
     setProtocol("");
   }
+  const [play,setPlay]=useState<ModelRoute>();
+
+  const zh=t.locale==="zh-CN";
+  const center=area!=="catalog";
+  const relations=useRelations(host,area==="routes"?"catalog":area,reload);
+  const available=(key:"routes"|"connections"|"pricing")=>host.hasCapability(modelCapabilities[key]) &&
+    (!host.availablePages || host.availablePages.includes("/models/"+key));
+  const supplierPage=available("connections")?"connections":"pricing";
+  const [checks,setChecks]=useState<Record<string,{message:string;time?:string;ok?:boolean}>>({});
+  const checking=useRef(new Set<AbortController>());
+  useEffect(()=>()=>{for(const c of checking.current)c.abort()},[host]);
+  async function checkConnection(c:ProviderConnection){
+    const key=connectionId(c), ctrl=new AbortController();
+    checking.current.add(ctrl);
+    setChecks(prev=>({...prev,[key]:{message:zh?"检测中…":"Checking…"}}));
+    try{
+      await discoverModels(host,c,undefined,ctrl.signal);
+      if(!ctrl.signal.aborted)setChecks(prev=>({...prev,[key]:{message:zh?"模型列表可读取":"Discovery OK",time:new Date().toLocaleTimeString(t.locale),ok:true}}));
+    }catch(error){
+      if(!ctrl.signal.aborted)setChecks(prev=>({...prev,[key]:{message:discoveryError(error,zh),time:new Date().toLocaleTimeString(t.locale),ok:false}}));
+    }finally{checking.current.delete(ctrl)}
+  }
+  const [batch,setBatch]=useState<BatchSource>();
   const [selected, setSelected] = useState<DisplayItem>();
   const [createOpen, setCreateOpen] = useState(false);
   const [editingRoute, setEditingRoute] = useState<ModelRoute>();
@@ -103,17 +133,17 @@ export function ModelManagementPage({ host, area }: { host: PraxisModelHost; are
   const filtered = useMemo(() => {
     const normalized = query.trim().toLowerCase();
     return state.items.filter((item) => {
-      const matchesQuery = normalized === "" || searchable(item).includes(normalized);
+      const matchesQuery = normalized === "" || (searchable(item).includes(normalized) || item.kind==="pricing" && linkedModels(relations.routes??[],item.value).some(model=>model.toLowerCase().includes(normalized)));
       const matchesStatus = status === "" || itemStatus(item) === status;
       const matchesProtocol = !protocol || (item.kind === "catalog" && item.value.protocol === protocol);
       return matchesQuery && matchesStatus && matchesProtocol;
     });
-  }, [query, state.items, status, protocol]);
+  }, [query, state.items, status, protocol, relations]);
   const protocols = Array.from(new Set(state.items.flatMap((item) => item.kind === "catalog" ? [item.value.protocol] : [])));
   const inactive = state.items.filter((item) => ["revoked", "retired", "disabled"].includes(itemStatus(item))).length;
   const columns = useMemo(
-    () => columnsFor(area, t, setSelected, setDangerTarget, (route) => { setEditingRoute(route); setCreateOpen(true); }, runProbe),
-    [area, t],
+    () => columnsFor(area, t, relations,checks,checkConnection,host, setSelected, setDangerTarget, (route) => { setEditingRoute(route); setCreateOpen(true); }, runProbe,connection=>setBatch({connection}),host.hasCapability("model.invoke")?setPlay:undefined),
+    [area, t,host,checks,relations],
   );
   const table = useReactTable({ data: filtered, columns, getCoreRowModel: getCoreRowModel() });
   const meta = areaMeta(area, t);
@@ -143,13 +173,22 @@ export function ModelManagementPage({ host, area }: { host: PraxisModelHost; are
     <header className="pm-page-header">
       <div className="pm-title-block">
         <div className="praxis-title">
-          <h1>{meta.title}</h1>
+          <h1>{center?t.text("routesTitle"):meta.title}</h1>
           <praxis-tip label={meta.title || meta.boundaryTitle} text={[meta.description, meta.boundaryDescription].filter(Boolean).join("\n\n")} />
         </div>
       </div>
-      {meta.action ? <Button variant="primary" onClick={() => { setEditingRoute(undefined); setCreateOpen(true); }}><Plus size={16} aria-hidden="true" />{meta.action}</Button> : null}
+      <div style={{display:"flex",alignItems:"center",gap:8}}>
+        {area==="connections"&&available("pricing")&&<Button onClick={()=>host.openModelPage?.("/models/pricing")}>{zh?"计价方案":"Pricing"}</Button>}
+        {area==="pricing"&&available("connections")&&<Button variant="ghost" onClick={()=>host.openModelPage?.("/models/connections")}><ArrowLeft size={16}/>{zh?"返回供应商":"Providers"}</Button>}
+        {meta.action&&<Button variant="primary" onClick={()=>{setEditingRoute(undefined);setCreateOpen(true)}}><Plus size={16}/>{area==="routes"?(zh?"新建模型":"New model"):meta.action}</Button>}
+      </div>
     </header>
-
+    {center && <div data-praxis-tabs role="tablist" aria-label={t.text("routesTitle")}>
+      {available("routes")&&<Button role="tab" variant="ghost" aria-selected={area==="routes"} onClick={()=>host.openModelPage?.("/models/routes")}>{zh?"模型列表":"Models"}</Button>}
+      {available(supplierPage)&&<Button role="tab" variant="ghost" aria-selected={area!=="routes"} onClick={()=>host.openModelPage?.("/models/"+supplierPage)}>{zh?"模型供应商":"Providers"}</Button>}
+    </div>}
+    {area==="pricing"&&<h2>{zh?"计价方案":"Pricing"}</h2>}
+    {relations.failed&&<p role="alert">{zh?"关联数据加载失败。":"Related data unavailable."}<Button variant="ghost" onClick={()=>setReload(v=>v+1)}>{t.text("retry")}</Button></p>}
     <section className="pm-workspace" data-area={area} aria-busy={loading}>
       {!failure && !loading && area !== "catalog" && <div className="pm-summary" aria-label={t.text("total")}>
         <Summary label={t.text("total")} value={state.items.length} />
@@ -187,7 +226,10 @@ export function ModelManagementPage({ host, area }: { host: PraxisModelHost; are
             {loading ? <StateRow columns={columns.length} text={t.text("loading")} /> : null}
             {!loading && failure ? <StateRow columns={columns.length} text={t.text("loadFailed")} action={t.text("retry")} onAction={() => setReload((value) => value + 1)} /> : null}
             {!loading && !failure && table.getRowModel().rows.length === 0 ? <StateRow columns={columns.length} text={t.text(hasFilters ? "noMatch" : emptyLabel[area])} action={hasFilters ? t.text("filterReset") : undefined} onAction={clearFilters} /> : null}
-            {!loading && !failure ? table.getRowModel().rows.map((row) => <tr key={row.id} onClick={() => setSelected((current) => (current && itemTitle(current) === itemTitle(row.original) && itemRevision(current) === itemRevision(row.original) ? undefined : row.original))}>{row.getVisibleCells().map((cell) => <td key={cell.id} data-column={cell.column.id} data-label={typeof cell.column.columnDef.header === "string" ? cell.column.columnDef.header : undefined}>{flexRender(cell.column.columnDef.cell, cell.getContext())}</td>)}</tr>) : null}
+            {!loading && !failure ? table.getRowModel().rows.map((row) => <tr key={row.id} onClick={event=>{
+              if(event.target instanceof Element && event.target.closest("button,a,input,select,textarea,[role=button]"))return;
+              if(row.original.kind==="routes"){setEditingRoute(row.original.value);setCreateOpen(true);return;}
+              setSelected((current) => (current && itemTitle(current) === itemTitle(row.original) && itemRevision(current) === itemRevision(row.original) ? undefined : row.original));}}>{row.getVisibleCells().map((cell) => <td key={cell.id} data-column={cell.column.id} data-label={typeof cell.column.columnDef.header === "string" ? cell.column.columnDef.header : undefined}>{flexRender(cell.column.columnDef.cell, cell.getContext())}</td>)}</tr>) : null}
           </tbody>
         </table>
       </div>
@@ -220,8 +262,11 @@ export function ModelManagementPage({ host, area }: { host: PraxisModelHost; are
       probeState={selected?.kind === "routes" ? probeStates[selected.value.routeKey] : undefined}
       onProbe={selected?.kind === "routes" ? () => void runProbe(selected.value) : undefined}
       onOpenChange={(open) => { if (!open) setSelected(undefined); }}
+      onSync={canBatch(host)&&selected?.kind==="connections"&&selected.value.status==="active" ? ()=>{setBatch({connection:selected.value});setSelected(undefined);} : undefined}
       onDanger={setDangerTarget}
     />
+    {play&&<Playground route={play} host={host} t={t} close={()=>setPlay(undefined)}/>}
+    {batch&&<BatchDialog host={host} source={batch} t={t} close={()=>{setBatch(undefined);setReload(v=>v+1)}}/>}
     <CreateDialog
       area={area}
       open={createOpen}
@@ -267,7 +312,7 @@ function areaMeta(area: ModelWorkArea, t: Translator) {
   }
 }
 
-// Keep the integer representation for editing. The list compares money in the row currency.
+// Display all six fractional digits when needed, without rounding the stored micros.
 function pricePerMillion(micros: number, t: Translator) {
   const units = Math.trunc(micros / 1_000_000);
   const fraction = String(micros % 1_000_000).padStart(6, "0").replace(/0+$/, "");
@@ -277,17 +322,23 @@ function pricePerMillion(micros: number, t: Translator) {
 function columnsFor(
   area: ModelWorkArea,
   t: Translator,
+  relations: ReturnType<typeof useRelations>,
+  checks: Record<string,{message:string;time?:string;ok?:boolean}>,
+  checkConnection:(c:ProviderConnection)=>void,
+  host: PraxisModelHost,
   select: (value: DisplayItem) => void,
   onDanger: (value: DisplayItem) => void,
   onEditRoute: (route: ModelRoute) => void,
   onProbeRoute: (route: ModelRoute) => void,
+  sync:(connection:ProviderConnection)=>void,
+  play?: (route:ModelRoute)=>void,
 ): ColumnDef<DisplayItem>[] {
   const open = (item: DisplayItem, label: string) => {
-    const version = item.kind === "pricing" ? undefined : item.kind === "connections" ? item.value.connectionRevision : item.value.routeRevision;
     return <TableLink onClick={() => select(item)}>
-      <strong>{label}</strong>{version && <small>{version}</small>}
+      <strong>{label}</strong>
     </TableLink>;
   };
+  const zh=t.locale==="zh-CN";
   const actionsColumn: ColumnDef<DisplayItem> = {
     id: "actions",
     header: t.text("actions"),
@@ -295,13 +346,17 @@ function columnsFor(
       const item = row.original;
       const items: RowActionItem[] = [];
       if (item.kind === "connections") {
+        items.push({key:"check",label:zh?"检测连接":"Check connection",disabled:item.value.status!=="active" || checks[connectionId(item.value)]?.ok===undefined && !!checks[connectionId(item.value)],onClick:()=>checkConnection(item.value)});
+        if(canBatch(host))items.push({key:"sync",label:t.text("batchSync"),disabled:item.value.status!=="active",onClick:()=>sync(item.value)});
         items.push({ key: "revoke", label: t.text("revoke"), variant: "danger", disabled: item.value.status !== "active", onClick: () => onDanger(item) });
       } else if (item.kind === "pricing") {
         items.push({ key: "retire", label: t.text("retire"), variant: "danger", disabled: item.value.status !== "published", onClick: () => onDanger(item) });
       } else if (item.kind === "routes") {
+        items.push({key:"edit",label:zh?"管理":"Manage",onClick:()=>onEditRoute(item.value)});
+        if(play&&item.value.status==="published")items.push({key:"playground",label:zh?"试用":"Playground",onClick:()=>play(item.value)});
         items.push(
           { key: "probe", label: t.text("probeRoute"), disabled: item.value.status !== "published", onClick: () => onProbeRoute(item.value) },
-          { key: "edit", label: t.text("editRoute"), onClick: () => onEditRoute(item.value) },
+
           { key: "disable", label: t.text("disable"), variant: "danger", disabled: item.value.status !== "published", onClick: () => onDanger(item) },
         );
       }
@@ -315,15 +370,20 @@ function columnsFor(
     { id: "limit", header: t.text("maxOutputTokens"), cell: ({ row }) => row.original.kind === "catalog" ? t.number(row.original.value.maxOutputTokens) : null },
   ];
   if (area === "connections") return [
-    { id: "connection", header: t.text("connectionKey"), cell: ({ row }) => open(row.original, row.original.kind === "connections" ? row.original.value.connectionKey : "") },
-    { id: "provider", header: t.text("provider"), cell: ({ row }) => row.original.kind === "connections" ? row.original.value.provider : null },
-    { id: "upstream", header: t.text("upstream"), cell: ({ row }) => row.original.kind === "connections" ? <Code>{safeHost(row.original.value.upstream)}</Code> : null },
-    { id: "auth", header: t.text("authScheme"), cell: ({ row }) => row.original.kind === "connections" ? authLabel(row.original.value.authScheme, t) : null },
-    { id: "status", header: t.text("status"), cell: ({ row }) => row.original.kind === "connections" ? <StatusBadge status={row.original.value.status} t={t} /> : null },
+    { id: "connection", header: t.text("connectionKey"), cell: ({ row }) => row.original.kind === "connections" ? <span className="pm-versioned">{open(row.original,row.original.value.connectionKey)}<StatusBadge status={row.original.value.status} t={t}/></span>:null },
+    { id: "provider", header: t.text("provider"), cell: ({ row }) => row.original.kind === "connections" ? <span className="pm-versioned">{row.original.value.provider}<small>{authLabel(row.original.value.authScheme,t)}</small></span> : null },
+    { id: "upstream", header: t.text("upstream"), cell: ({ row }) => row.original.kind === "connections" ? <span className="pm-domain" title={safeHost(row.original.value.upstream)}>{safeHost(row.original.value.upstream)}</span> : null },
+    ...(host.hasCapability(modelCapabilities.routes)?[{id:"count",header:zh?"路由使用的模型":"Models",cell:({row})=>row.original.kind==="connections"&&relations.routes?linkedModels(relations.routes,row.original.value).length:"—"} as ColumnDef<DisplayItem>]:[]),
+    {id:"health",header:zh?"连接检测":"Connection check",cell:({row})=>{
+      if(row.original.kind!=="connections" || row.original.value.status!=="active")return "—";
+      const result=checks[connectionId(row.original.value)];
+      return result?<span role="status" className="pm-check" data-ok={result.ok} title={result.message}>{result.ok===false?(zh?"检测失败":"Failed"):result.message}<small>{result.time}</small>{result.ok===false && <small>{result.message}</small>}</span>:zh?"未检测":"Unchecked"
+    }},
     actionsColumn,
   ];
   if (area === "pricing") return [
     { id: "pricing", header: t.text("pricingRevision"), cell: ({ row }) => open(row.original, row.original.kind === "pricing" ? row.original.value.pricingRevision : "") },
+    ...(host.hasCapability(modelCapabilities.routes)?[{id:"linked",header:zh?"关联模型":"Models",cell:({row})=>row.original.kind==="pricing"&&relations.routes?linkedModels(relations.routes,row.original.value).join("、")||(zh?"未关联":"Unassigned"):"—"} as ColumnDef<DisplayItem>]:[]),
     { id: "currency", header: t.text("currency"), cell: ({ row }) => row.original.kind === "pricing" ? row.original.value.currency : null },
     { id: "input", header: t.text("inputPrice"), cell: ({ row }) => row.original.kind === "pricing" ? pricePerMillion(row.original.value.inputProviderMicrosPerMillion, t) : null },
     { id: "output", header: t.text("outputPrice"), cell: ({ row }) => row.original.kind === "pricing" ? pricePerMillion(row.original.value.outputProviderMicrosPerMillion, t) : null },
@@ -331,13 +391,27 @@ function columnsFor(
     actionsColumn,
   ];
   return [
-    { id: "route", header: t.text("routeKey"), cell: ({ row }) => open(row.original, row.original.kind === "routes" ? row.original.value.routeKey : "") },
-    { id: "model", header: t.text("upstreamModel"), cell: ({ row }) => row.original.kind === "routes" ? <Code>{row.original.value.upstreamModel}</Code> : null },
-    { id: "connection", header: t.text("connectionKey"), cell: ({ row }) => row.original.kind === "routes" ? <span className="pm-versioned">{row.original.value.connectionKey}<small>{row.original.value.connectionRevision}</small></span> : null },
-    { id: "policy", header: t.text("routingPolicyColumn"), cell: ({ row }) => row.original.kind === "routes" ? <RoutingPolicyBadges policy={row.original.value.routingPolicy} t={t} /> : null },
-    { id: "status", header: t.text("status"), cell: ({ row }) => row.original.kind === "routes" ? <StatusBadge status={row.original.value.status} t={t} /> : null },
+    {id:"route",header:zh?"模型名称（Agent 调用）":"Model name (Agent)",cell:({row})=>{
+      const item=row.original;
+      return item.kind==="routes"?<TableLink onClick={()=>onEditRoute(item.value)}>{item.value.routeKey}</TableLink>:null;
+    }},
+    {id:"connection",header:zh?"供应商连接 · 模型":"Provider connection · model",cell:({row})=>{
+      const item=row.original;
+      if(item.kind!=="routes")return null;
+      const policy=item.value.routingPolicy;
+      return policy?.strategy==="weighted"?policy.targets?.map((v,i)=><div key={i}>{v.connectionKey} · {v.upstreamModel} ({v.weight}%)</div>):<span>{item.value.connectionKey} · {item.value.upstreamModel}</span>;
+    }},
+    {id:"strategy",header:t.text("routingStrategy"),cell:({row})=>row.original.kind==="routes"?<RoutingPolicyBadges policy={row.original.value.routingPolicy} t={t}/>:null},
+    {id:"audience",header:zh?"使用范围":"Access",cell:({row})=>{
+      if(row.original.kind!=="routes")return null;
+      const rules=row.original.value.routingPolicy?.accessRules?.filter(r=>r.status!=="disabled")??[];
+      const labels={all:"全体成员",organization:"部门",user:"成员",role:"角色"};
+      return rules.map(r=>(r.effect==="deny"?(zh?"拒绝 ":"Deny "):"")+(zh?labels[r.scopeType]:r.scopeType)+(r.scopeId?" · "+r.scopeId:"")).join("、")||(zh?"未授权":"No access");
+    }},
+    {id:"status",header:t.text("status"),cell:({row})=>row.original.kind==="routes"?<StatusBadge status={row.original.value.status} t={t}/>:null},
     actionsColumn,
   ];
+
 }
 
 function RoutingPolicyBadges({ policy, t }: { policy?: RoutingPolicy; t: Translator }) {
@@ -348,6 +422,7 @@ function RoutingPolicyBadges({ policy, t }: { policy?: RoutingPolicy; t: Transla
     return <Badge tone="neutral">{t.text("routingDirectBadge")}</Badge>;
   }
   return <div className="pm-policy-badges">
+    {policy?.strategy==="low_cost"||policy?.strategy==="low_latency"?<Badge tone="success">{policy.strategy==="low_cost"?"低成本优先":"低延迟优先"}</Badge>:null}
     {weightedCount > 0 ? <Badge tone="success">{t.text("routingWeightedBadge", { count: weightedCount })}</Badge> : null}
     {fallbackCount > 0 ? <Badge tone="warning">{t.text("routingFallbackBadge", { count: fallbackCount })}</Badge> : null}
     {overrideCount > 0 ? <Badge tone="neutral">{t.text("routingOverrideBadge", { count: overrideCount })}</Badge> : null}
@@ -358,26 +433,26 @@ function DetailsDrawer({
   item,
   t,
   probeState,
-  onProbe,
+  onProbe,onSync,
   onOpenChange,
   onDanger,
 }: {
   item?: DisplayItem;
   t: Translator;
   probeState?: { loading: boolean; result?: RouteProbeResult; error?: boolean };
-  onProbe?: () => void;
+  onProbe?: () => void;onSync?:()=>void;
   onOpenChange(open: boolean): void;
   onDanger(item: DisplayItem): void;
 }) {
+  const [copiedCurl, setCopiedCurl] = useState(false);
   if (!item) return null;
   const facts = details(item, t);
   const canMutate = item.kind === "connections" ? item.value.status === "active" : item.kind === "pricing" ? item.value.status === "published" : item.kind === "routes" ? item.value.status === "published" : false;
-  const routePolicy = item.kind === "routes" ? item.value.routingPolicy : undefined;
-  const [copiedCurl, setCopiedCurl] = useState(false);
+
   const copyRouteCurl = () => {
     if (item.kind !== "routes") return;
     const origin = typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:31800";
-    const snippet = `curl -X POST "${origin}/api/llm/routes/${item.value.routeKey}/v1/chat/completions" \\\n  -H "Authorization: Bearer <YOUR_TOKEN>" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model":"${item.value.upstreamModel}","messages":[{"role":"user","content":"Hello"}]}'`;
+    const snippet = `curl -X POST "${origin}/api/llm/routes/${item.value.routeKey}/v1/chat/completions" \\\n  -H "Authorization: Bearer <YOUR_TOKEN>" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model":"${item.value.routeKey}","messages":[{"role":"user","content":"Hello"}]}'`;
     void navigator.clipboard?.writeText(snippet).then(() => {
       setCopiedCurl(true);
       window.setTimeout(() => setCopiedCurl(false), 1800);
@@ -390,9 +465,9 @@ function DetailsDrawer({
         <div className="pm-probe-card__head">
           <strong>{t.text("probeResultTitle")}</strong>
           <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
-            <Button variant="ghost" type="button" onClick={copyRouteCurl}>
+            {item.value.protocol==="openai_chat"&&<Button variant="ghost" type="button" onClick={copyRouteCurl}>
               {copiedCurl ? "已复制 cURL" : "复制 cURL"}
-            </Button>
+            </Button>}
             {onProbe && item.value.status === "published" ? (
               <Button variant="ghost" disabled={probeState?.loading} onClick={onProbe}>
                 {probeState?.loading ? t.text("probeRunning") : t.text("probeRetest")}
@@ -412,7 +487,7 @@ function DetailsDrawer({
                   <span className="pm-probe-row__model">{target.upstreamModel}</span>
                 </div>
                 <div className="pm-probe-row__meta">
-                  <span>{target.latencyMs} ms</span>
+                  <span>探测 {target.latencyMs} ms</span>{target.selection?<span>{target.selection}</span>:null}
                   {target.httpStatus > 0 ? <span>HTTP {target.httpStatus}</span> : null}
                   {target.errorClass ? <span>{target.errorClass}</span> : null}
                 </div>
@@ -422,30 +497,9 @@ function DetailsDrawer({
         ) : null}
       </section>
     ) : null}
-    {routePolicy && (routePolicy.targets?.length || routePolicy.fallbacks?.length || routePolicy.overrides?.length) ? (
-      <section className="pm-policy-detail">
-        <strong>{t.text("routingPolicyColumn")}</strong>
-        {routePolicy.strategy === "weighted" && routePolicy.targets?.length ? (
-          <div className="pm-policy-detail__group">
-            <span className="pm-policy-detail__label">{t.text("weightedTargetsGroup")}</span>
-            <ul>{routePolicy.targets.map((target, idx) => <li key={idx}><Code>{target.connectionKey}@{target.connectionRevision}</Code> → <Code>{target.upstreamModel}</Code> ({target.weight}%)</li>)}</ul>
-          </div>
-        ) : null}
-        {routePolicy.fallbacks?.length ? (
-          <div className="pm-policy-detail__group">
-            <span className="pm-policy-detail__label">{t.text("fallbackChainGroup")}</span>
-            <ol>{routePolicy.fallbacks.map((fb, idx) => <li key={idx}><Code>{fb.connectionKey}@{fb.connectionRevision}</Code> → <Code>{fb.upstreamModel}</Code></li>)}</ol>
-          </div>
-        ) : null}
-        {routePolicy.overrides?.length ? (
-          <div className="pm-policy-detail__group">
-            <span className="pm-policy-detail__label">{t.text("overridesGroup")}</span>
-            <ul>{routePolicy.overrides.map((ov, idx) => <li key={idx}><Badge tone="neutral">{ov.scopeType}:{ov.scopeId}</Badge> → <Code>{ov.connectionKey}@{ov.connectionRevision}</Code> / <Code>{ov.upstreamModel}</Code></li>)}</ul>
-          </div>
-        ) : null}
-      </section>
-    ) : null}
+
     <dl className="pm-detail-grid">{facts.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+    {onSync&&<Button onClick={onSync}>{t.text("batchSync")}</Button>}
     {canMutate ? <div className="pm-drawer-actions"><Button variant="danger" onClick={() => onDanger(item)}>{dangerLabel(item, t)}</Button></div> : null}
   </InspectorPane>;
 }
@@ -454,50 +508,62 @@ function CreateDialog({ area, open, initialRoute, host, t, onOpenChange, onCompl
   if (area === "catalog") return null;
   if (area === "connections") return <ConnectionDialog open={open} host={host} t={t} onOpenChange={onOpenChange} onComplete={onComplete} />;
   if (area === "pricing") return <PricingDialog open={open} host={host} t={t} onOpenChange={onOpenChange} onComplete={onComplete} />;
-  return <RouteDialog open={open} initialRoute={initialRoute} host={host} t={t} onOpenChange={onOpenChange} onComplete={onComplete} />;
+  return open && <RouteDialog open={open} initialRoute={initialRoute} host={host} t={t} onOpenChange={onOpenChange} onComplete={onComplete} />;
 }
 
 const llmProviderPresets: Array<{ label: string; provider: string; upstream: string; authScheme: AuthScheme; connectionKey: string }> = [
-  { label: "OpenAI", provider: "openai", upstream: "https://api.openai.com/v1", authScheme: "bearer", connectionKey: "openai-main" },
+  { label: "OpenAI", provider: "openai", upstream: "https://api.openai.com", authScheme: "bearer", connectionKey: "openai-main" },
   { label: "Anthropic", provider: "anthropic", upstream: "https://api.anthropic.com", authScheme: "x_api_key", connectionKey: "anthropic-main" },
   { label: "Google Gemini", provider: "google", upstream: "https://generativelanguage.googleapis.com", authScheme: "bearer", connectionKey: "gemini-main" },
-  { label: "DeepSeek", provider: "deepseek", upstream: "https://api.deepseek.com/v1", authScheme: "bearer", connectionKey: "deepseek-main" },
-  { label: "OpenRouter", provider: "openrouter", upstream: "https://openrouter.ai/api/v1", authScheme: "bearer", connectionKey: "openrouter-main" },
-  { label: "通义千问", provider: "qwen", upstream: "https://dashscope.aliyuncs.com/compatible-mode/v1", authScheme: "bearer", connectionKey: "qwen-main" },
+  { label: "DeepSeek", provider: "deepseek", upstream: "https://api.deepseek.com", authScheme: "bearer", connectionKey: "deepseek-main" },
+  { label: "OpenRouter", provider: "openrouter", upstream: "https://openrouter.ai", authScheme: "bearer", connectionKey: "openrouter-main" },
+  { label: "通义千问", provider: "qwen", upstream: "https://dashscope.aliyuncs.com", authScheme: "bearer", connectionKey: "qwen-main" },
 ];
 
 function ConnectionDialog({ open, host, t, onOpenChange, onComplete }: DialogProps) {
+
   const canQuickSecret = Boolean(host.provisionSecretGrant);
   const empty: PublishConnectionInput = { connectionKey: "", connectionRevision: "v1", provider: "", upstream: "", credentialSecretId: "", credentialGrantId: "", credentialPurpose: "native_model_provider", authScheme: "bearer" };
+  const tabId = React.useId();
+  const showModes = canQuickSecret;
   const [mode, setMode] = useState<"quick" | "existing">(canQuickSecret ? "quick" : "existing");
   const [fields, setFields] = useState<PublishConnectionInput>(empty);
   const [apiKey, setApiKey] = useState("");
+  const setup = useRef<{ id: string; savedSecretId?: string; refs?: {secretId: string; grantId: string} } | null>(null);
+  const [progress, setProgress] = useState("");
+
   const [testing, setTesting] = useState(false);
-  const [testResult, setTestResult] = useState<{ ok: boolean; text: string; models?: string[] }>();
+  const [testResult, setTestResult] = useState<{ ok: boolean; text: string; models?: string[]; next?: string }>();
   const mutation = useMutation();
-  useEffect(() => { if (!open) { setFields(empty); setApiKey(""); setTestResult(undefined); mutation.reset(); } }, [open]);
-  async function testUpstreamKey() {
-    if (!fields.upstream.trim() || !apiKey.trim()) return;
-    setTesting(true);
+  useEffect(() => { if (!open) { setup.current = null; setProgress(""); setFields(empty); setApiKey(""); setTestResult(undefined); mutation.reset(); } }, [open]);
+  const pendingDiscovery = useRef<AbortController | null>(null);
+  useEffect(() => {
     setTestResult(undefined);
+    setTesting(false);
+    return () => pendingDiscovery.current?.abort();
+  }, [open, apiKey, mode, fields.provider, fields.upstream, fields.authScheme, fields.authHeaderName]);
+  async function testUpstreamKey(cursor?: string) {
+    if (!fields.upstream.trim() || !apiKey.trim() || testing) return;
+    const controller = new AbortController();
+    pendingDiscovery.current = controller;
+    setTesting(true);
     const start = performance.now();
     try {
-      const base = fields.upstream.trim().replace(/\/+$/, "");
-      const url = base.endsWith("/models") ? base : base.endsWith("/v1") ? `${base}/models` : `${base}/v1/models`;
-      const headers: Record<string, string> = { Accept: "application/json" };
-      if (fields.authScheme === "x_api_key") headers["x-api-key"] = apiKey.trim();
-      else if (fields.authScheme === "custom_header" && fields.authHeaderName) headers[fields.authHeaderName] = apiKey.trim();
-      else headers.Authorization = `Bearer ${apiKey.trim()}`;
-      const res = await fetch(url, { headers });
+      const page = await discoverModels(host, fields, apiKey.trim(), controller.signal, cursor);
+      if (controller.signal.aborted) return;
       const ms = Math.round(performance.now() - start);
-      if (!res.ok) throw new Error(`HTTP ${res.status} (${ms}ms)`);
-      const body = await res.json().catch(() => ({})) as { data?: Array<{ id?: string }> };
-      const models = (body.data ?? []).map((m) => m.id).filter((id): id is string => Boolean(id)).slice(0, 12);
-      setTestResult({ ok: true, text: `连通成功（${ms}ms），发现 ${body.data?.length ?? 0} 个上游模型`, models });
+      const models = [...new Set([...(cursor ? testResult?.models ?? [] : []), ...page.models])];
+      setTestResult({ok: true, models, next: page.next, text: models.length || page.next
+        ? `已加载 ${models.length} 个模型（本页 ${ms}ms）` : "连接成功，当前凭据没有可用模型。"});
     } catch (err) {
-      setTestResult({ ok: false, text: `测活提示：${err instanceof Error ? err.message : "CORS 或网络受限"}（仍可直接保存连接）` });
+      if (controller.signal.aborted) return;
+      const status = err instanceof ApiFailure ? err.status : 0;
+      const text = status === 422 ? "凭据无效或无权读取模型，请检查 API Key 和权限。"
+        : status === 400 ? "请检查供应商、认证方式和上游 HTTPS 地址。"
+        : status === 403 ? "没有管理供应商连接的权限。" : "模型列表加载失败，请稍后重试。";
+      setTestResult({ok:false, text, models:cursor ? testResult?.models : undefined, next:cursor});
     } finally {
-      setTesting(false);
+      if (!controller.signal.aborted) setTesting(false);
     }
   }
   const update = <K extends keyof PublishConnectionInput>(key: K, value: PublishConnectionInput[K]) => setFields((current) => ({ ...current, [key]: value }));
@@ -508,162 +574,201 @@ function ConnectionDialog({ open, host, t, onOpenChange, onComplete }: DialogPro
       mutation.markInvalid();
       return;
     }
-    if (mode === "quick" && host.provisionSecretGrant) {
-      if (!apiKey.trim()) { mutation.markInvalid(); return; }
+    if(testing)return;
+    if (host.provisionSecretGrant) {
+      if(mode==="existing"&&!validIdentifier(fields.credentialSecretId)){mutation.markInvalid();return;}
+
+      if (mode==="quick"&&!apiKey.trim() && !setup.current?.savedSecretId) { mutation.markInvalid(); return; }
       await mutation.run(async () => {
-        const provisioned = await host.provisionSecretGrant!({
+        const attempt = setup.current ??= {id: crypto.randomUUID()};
+        if(mode==="existing")attempt.savedSecretId=fields.credentialSecretId;
+        const digest=await discoveryDigest(fields);
+        if (!attempt.refs) setProgress(t.text(attempt.savedSecretId ? "setupGrant" : "setupSecret"));
+        const provisioned = attempt.refs ?? await host.provisionSecretGrant!({
+          setupId: attempt.id, savedSecretId: attempt.savedSecretId,
+          onSecretCreated: secretId => {
+            attempt.savedSecretId = secretId;
+            setApiKey("");
+            setProgress(t.text("setupGrant"));
+          },
           name: `llm-${fields.connectionKey}`,
           kind: "provider_api_key",
-          secretValue: apiKey.trim(),
-          purpose: "native_model_provider",
+          secretValue: mode === "quick" ? apiKey.trim() : "",
+          purpose: "model_discovery",
           connectionKey: fields.connectionKey,
-          connectionRevision: fields.connectionRevision,
+          connectionRevision: digest,
           routeKey: fields.connectionKey,
-          routeRevision: fields.connectionRevision,
+          routeRevision: digest,
         });
+        attempt.refs = provisioned;
+        setApiKey("");
+        setProgress(t.text("setupConnection"));
         const input = {
           ...fields,
           credentialSecretId: provisioned.secretId,
           credentialGrantId: provisioned.grantId,
           ...(fields.authScheme === "custom_header" ? {} : { authHeaderName: undefined }),
         };
-        await publishConnection(host, input);
-        setApiKey("");
+        await publishConnection(host, input, undefined, attempt.id);
       }, onComplete);
       return;
     }
     if (!validIdentifier(fields.credentialSecretId) || !validIdentifier(fields.credentialGrantId)) { mutation.markInvalid(); return; }
     const input = { ...fields, ...(fields.authScheme === "custom_header" ? {} : { authHeaderName: undefined }) };
-    await mutation.run(() => publishConnection(host, input), onComplete);
+    await mutation.run(()=>publishConnection(host,input),onComplete);
   }
   return <Dialog open={open} onOpenChange={(next) => { if (!mutation.loading) onOpenChange(next); }}><DialogContent title={t.text("connectionDialogTitle")} description={t.text("connectionDialogDescription")} closeLabel={t.text("close")}>
-    <form className="pm-form" onSubmit={submit}>
-      <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", alignItems: "center", marginBottom: "8px" }}>
-        <span style={{ fontSize: "12px", color: "#64748b" }}>快速预设：</span>
-        {llmProviderPresets.map((preset) => (
-          <Button key={preset.provider} type="button" variant="ghost" onClick={() => setFields((cur) => ({ ...cur, provider: preset.provider, upstream: preset.upstream, authScheme: preset.authScheme, connectionKey: preset.connectionKey, connectionRevision: cur.connectionRevision || "v1" }))}>
-            {preset.label}
-          </Button>
-        ))}
-      </div>
-      {canQuickSecret ? (
-        <div style={{ display: "flex", gap: "8px", marginBottom: "10px" }}>
-          <Button type="button" variant={mode === "quick" ? "primary" : "ghost"} onClick={() => setMode("quick")}>一步填入 API Key（推荐）</Button>
-          <Button type="button" variant={mode === "existing" ? "primary" : "ghost"} onClick={() => setMode("existing")}>选择已有密钥</Button>
-        </div>
-      ) : null}
+    <form className="pm-form pm-connect" onSubmit={submit}>
+      <div inert={Boolean(progress)} style={{display: "contents"}}>
       <div className="pm-form-grid">
+      <Field label={t.text("provider")}>
+        <praxis-choice config={{
+          label: t.text("provider"), value: fields.provider, custom: true, required: true,
+          load: async signal => {
+            const presets = llmProviderPresets.map(p => ({ value: p.provider, label: p.label }));
+            const existing = await provideChoices(host, "providers", signal).catch(() => []);
+            return [...presets, ...existing.filter(item => !presets.some(p => p.value === item.value))];
+          },
+          onPick: provider => {
+            if (provider === fields.provider) return;
+            const preset = llmProviderPresets.find(p => p.provider === provider);
+            const previous = llmProviderPresets.find(p => p.provider === fields.provider);
+            setApiKey("");
+            setup.current = null;
+
+            setFields(cur => ({
+              ...cur, provider, credentialSecretId: "", credentialGrantId: "",
+              connectionKey: !cur.connectionKey || cur.connectionKey === previous?.connectionKey
+                ? preset?.connectionKey ?? "" : cur.connectionKey,
+              upstream: preset?.upstream ?? (previous ? "" : cur.upstream),
+              authScheme: preset?.authScheme ?? (previous ? "bearer" : cur.authScheme),
+              authHeaderName: preset || previous ? undefined : cur.authHeaderName,
+            }));
+          },
+        }} />
+      </Field>
         <Field label={t.text("connectionKey")}><Input value={fields.connectionKey} onChange={(event) => setFields({ ...fields, connectionKey: event.target.value, credentialGrantId: "" })} required autoFocus /></Field>
-        <Field label={t.text("connectionRevision")}><Input value={fields.connectionRevision} onChange={(event) => setFields({ ...fields, connectionRevision: event.target.value, credentialGrantId: "" })} required /></Field>
-        <Field label={t.text("provider")}><praxis-choice config={{ label: t.text("provider"), value: fields.provider, custom: true, required: true,
-          load: signal => provideChoices(host, "providers", signal), onPick: provider => update("provider", provider) }} /></Field>
-        <Field label={t.text("upstream")}><Input type="url" value={fields.upstream} onChange={(event) => update("upstream", event.target.value)} placeholder="https://" required /></Field>
-        <h3 className="praxis-title">{t.text("credentialGroup")}<praxis-tip label={t.text("credentialGroup")} text={t.text("noCredentialHint")} /></h3>
+        <Field label={t.text("upstream")}><Input type="url" value={fields.upstream} onChange={(event) => { setApiKey(""); update("upstream", event.target.value); }} placeholder="https://" required /></Field>
+      </div>
+      {showModes && (
+        <div className="pm-mode-tabs" role="tablist" aria-label={t.text("credentialMode")}
+          onKeyDown={event => {
+            const keys = ["ArrowLeft", "ArrowRight", "Home", "End"];
+            if (!keys.includes(event.key)) return;
+            event.preventDefault();
+            const next = event.key === "Home" ? "quick" : event.key === "End" ? "existing" : mode === "quick" ? "existing" : "quick";
+            setMode(next);
+            event.currentTarget.querySelector<HTMLButtonElement>(`[data-mode="${next}"]`)?.focus();
+          }}>
+          {(["quick", "existing"] as const).map(value => (
+            <button key={value} type="button" role="tab" data-mode={value} id={`${tabId}-${value}`}
+              aria-controls={tabId} aria-selected={mode === value} tabIndex={mode === value ? 0 : -1}
+              onClick={() => setMode(value)}>{t.text(value === "quick" ? "quickMode" : "existingMode")}</button>
+          ))}
+        </div>
+      )}
+      <div className="pm-auth-panel" id={tabId} role={showModes ? "tabpanel" : undefined}
+        aria-labelledby={showModes ? `${tabId}-${mode}` : undefined}>
+      {!canQuickSecret ? <p role="note">{t.text("quickSecretPermission")}</p> : null}
         {mode === "quick" && canQuickSecret ? (
-          <Field label="供应商 API Key">
-            <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
-              <Input type="password" autoComplete="new-password" placeholder="sk-...（自动加密托管到组织密钥并签发授权）" value={apiKey} onChange={(event) => setApiKey(event.target.value)} required />
+          <div className="pm-field pm-credential">
+            <span className="praxis-title">{t.text("providerApiKey")}<praxis-tip label={t.text("providerApiKey")} text={t.text("noCredentialHint")} /></span>
+            <div className="pm-credential-row">
+              <Input aria-label={t.text("providerApiKey")} type="password" autoComplete="new-password" placeholder="sk-…" value={apiKey} onChange={(event) => setApiKey(event.target.value)} required={!setup.current?.savedSecretId} />
               <Button type="button" disabled={testing || !apiKey.trim() || !fields.upstream.trim()} onClick={() => void testUpstreamKey()}>
-                {testing ? "测试中..." : "测活"}
+                {t.text(testing ? "testingConnection" : "testConnection")}
               </Button>
             </div>
             {testResult ? (
               <div style={{ marginTop: "6px", fontSize: "12px", color: testResult.ok ? "#047857" : "#b45309" }} role="status">
                 <div>{testResult.text}</div>
+                {testResult.next && <Button type="button" disabled={testing} onClick={() => void testUpstreamKey(testResult.next)}>加载更多模型</Button>}
                 {testResult.models?.length ? (
-                  <div style={{ display: "flex", flexWrap: "wrap", gap: "4px", marginTop: "4px" }}>
-                    {testResult.models.map((m) => <Code key={m}>{m}</Code>)}
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: "4px", marginTop: "4px", maxHeight: "200px", overflowY: "auto" }}>
+                    {testResult.models.map(m=><Code key={m}>{m}</Code>)}
                   </div>
                 ) : null}
               </div>
             ) : null}
-          </Field>
+          </div>
         ) : (
           <>
             <Field label={t.text("credentialSecretId")}><praxis-choice config={{ label: t.text("credentialSecretId"), value: fields.credentialSecretId, required: true,
               emptyText: host.choices?.modelSecrets ? t.text("noSecrets") : undefined, load: host.choices?.modelSecrets,
               custom: !host.choices?.modelSecrets, onPick: credentialSecretId => setFields(current => ({ ...current, credentialSecretId, credentialGrantId: "" })) }} /></Field>
-            <Field label={t.text("credentialGrantId")}><praxis-choice config={{ label: t.text("credentialGrantId"), value: fields.credentialGrantId, required: true, disabled: !fields.credentialSecretId,
+            {!canQuickSecret&&<Field label={t.text("credentialGrantId")}><praxis-choice config={{ label: t.text("credentialGrantId"), value: fields.credentialGrantId, required: true, disabled: !fields.credentialSecretId,
               parent: fields.credentialSecretId, emptyText: host.choices?.modelGrants ? t.text("noModelGrants") : undefined,
               load: host.choices?.modelGrants, custom: !host.choices?.modelGrants,
               onPick: (credentialGrantId, item) => setFields(current => ({ ...current, credentialGrantId,
                 connectionKey: item?.meta?.connectionKey ?? current.connectionKey,
-                connectionRevision: item?.meta?.connectionRevision ?? current.connectionRevision })) }} /></Field>
+                connectionRevision: item?.meta?.connectionRevision ?? current.connectionRevision })) }} /></Field>}
           </>
         )}
+      </div>
+      <details><summary>{host.locale==="zh-CN"?"高级设置":host.locale==="ja-JP"?"詳細設定":"Advanced settings"}</summary>
+        <div className="pm-form-grid">
+        <Field label={t.text("connectionRevision")}><Input value={fields.connectionRevision} onChange={(event) => setFields({ ...fields, connectionRevision: event.target.value, credentialGrantId: "" })} required /></Field>
         <Field label={t.text("authScheme")}><Select value={fields.authScheme} onChange={(event) => setFields({ ...fields, authScheme: event.target.value as AuthScheme, authHeaderName: undefined })} options={[{ value: "bearer", label: t.text("bearer") }, { value: "x_api_key", label: t.text("xApiKey") }, { value: "custom_header", label: t.text("customHeader") }]} /></Field>
         {fields.authScheme === "custom_header" ? <Field label={t.text("authHeaderName")}><Input value={fields.authHeaderName ?? ""} onChange={(event) => update("authHeaderName", event.target.value)} required /></Field> : null}
+        </div>
+      </details>
       </div>
+      {progress && <p role="status">{progress} {mutation.error && t.text("setupRetry")}</p>}
       <MutationError mutation={mutation} t={t} />
       <FormActions mutation={mutation} t={t} onCancel={() => onOpenChange(false)} />
     </form>
   </DialogContent></Dialog>;
 }
 
-const pricingPresets: Array<{ label: string; pricingRevision: string; currency: "USD" | "CNY"; inUsd: number; outUsd: number; cacheReadUsd: number }> = [
-  { label: "GPT-4.1 ($2/$8)", pricingRevision: "price-gpt-4-1", currency: "USD", inUsd: 2, outUsd: 8, cacheReadUsd: 0.5 },
-  { label: "GPT-4o ($2.5/$10)", pricingRevision: "price-gpt-4o", currency: "USD", inUsd: 2.5, outUsd: 10, cacheReadUsd: 1.25 },
-  { label: "Claude Sonnet 4 ($3/$15)", pricingRevision: "price-claude-sonnet-4", currency: "USD", inUsd: 3, outUsd: 15, cacheReadUsd: 0.3 },
-  { label: "Gemini 2.5 Pro ($1.25/$10)", pricingRevision: "price-gemini-2-5-pro", currency: "USD", inUsd: 1.25, outUsd: 10, cacheReadUsd: 0.31 },
-  { label: "Gemini 2.5 Flash ($0.15/$0.6)", pricingRevision: "price-gemini-2-5-flash", currency: "USD", inUsd: 0.15, outUsd: 0.6, cacheReadUsd: 0.04 },
-  { label: "DeepSeek-V3 ($0.27/$1.1)", pricingRevision: "price-deepseek-v3", currency: "USD", inUsd: 0.27, outUsd: 1.1, cacheReadUsd: 0.07 },
-];
-
 function PricingDialog({ open, host, t, onOpenChange, onComplete }: DialogProps) {
-  const empty: PublishPricingInput = {
-    pricingRevision: "", currency: "USD", inputProviderMicrosPerMillion: 0, outputProviderMicrosPerMillion: 0,
+  const empty = (): PublishPricingInput => ({
+    pricingRevision: "price-"+crypto.randomUUID().slice(0,12), currency: "USD", inputProviderMicrosPerMillion: 0, outputProviderMicrosPerMillion: 0,
     cacheReadProviderMicrosPerMillion: 0, cacheWriteProviderMicrosPerMillion: 0, inputCreditUnitsPerMillion: 0,
     outputCreditUnitsPerMillion: 1, cacheReadCreditUnitsPerMillion: 0, cacheWriteCreditUnitsPerMillion: 0,
-  };
+  });
   const [fields, setFields] = useState<PublishPricingInput>(empty);
+  const [amounts,setAmounts]=useState(["","","0","0"]);
+  const [confirmed,setConfirmed]=useState(false);
   const mutation = useMutation();
-  useEffect(() => { if (!open) { setFields(empty); mutation.reset(); } }, [open]);
-  const update = <K extends keyof PublishPricingInput>(key: K, value: PublishPricingInput[K]) => setFields((current) => ({ ...current, [key]: value }));
+  useEffect(() => { if (!open) { setFields(empty);setAmounts(["","","0","0"]);setConfirmed(false); mutation.reset(); } }, [open]);
+  const update = <K extends keyof PublishPricingInput>(key: K, value: PublishPricingInput[K]) => {setConfirmed(false);setFields((current) => ({ ...current, [key]: value }));};
   async function submit(event: React.FormEvent) {
     event.preventDefault();
+    const input={...fields,...providerRates(amounts)};
     const rates = [
-      fields.inputProviderMicrosPerMillion, fields.outputProviderMicrosPerMillion,
-      fields.cacheReadProviderMicrosPerMillion, fields.cacheWriteProviderMicrosPerMillion,
+      input.inputProviderMicrosPerMillion, input.outputProviderMicrosPerMillion,
+      input.cacheReadProviderMicrosPerMillion, input.cacheWriteProviderMicrosPerMillion,
       fields.inputCreditUnitsPerMillion, fields.outputCreditUnitsPerMillion,
       fields.cacheReadCreditUnitsPerMillion, fields.cacheWriteCreditUnitsPerMillion,
     ];
-    if (!validPricingIdentifier(fields.pricingRevision) || !rates.every(nonNegativeInteger) || fields.outputCreditUnitsPerMillion < 1) { mutation.markInvalid(); return; }
-    await mutation.run(() => publishPricing(host, fields), onComplete);
+    if (!confirmed || !validPricingIdentifier(fields.pricingRevision) || !rates.every(nonNegativeInteger) || fields.outputCreditUnitsPerMillion < 1) { mutation.markInvalid(); return; }
+    await mutation.run(() => publishPricing(host, input), onComplete);
   }
   return <Dialog open={open} onOpenChange={(next) => { if (!mutation.loading) onOpenChange(next); }}><DialogContent title={t.text("pricingDialogTitle")} description={t.text("pricingDialogDescription")} closeLabel={t.text("close")}>
     <form className="pm-form" onSubmit={submit}>
-      <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", alignItems: "center", marginBottom: "8px" }}>
-        <span style={{ fontSize: "12px", color: "#64748b" }}>官方定价预设：</span>
-        {pricingPresets.map((preset) => (
-          <Button key={preset.pricingRevision} type="button" variant="ghost" onClick={() => setFields((cur) => ({
-            ...cur,
-            pricingRevision: preset.pricingRevision,
-            currency: preset.currency,
-            inputProviderMicrosPerMillion: Math.round(preset.inUsd * 1_000_000),
-            outputProviderMicrosPerMillion: Math.round(preset.outUsd * 1_000_000),
-            cacheReadProviderMicrosPerMillion: Math.round(preset.cacheReadUsd * 1_000_000),
-            inputCreditUnitsPerMillion: Math.max(1, Math.round(preset.inUsd * 1000)),
-            outputCreditUnitsPerMillion: Math.max(1, Math.round(preset.outUsd * 1000)),
-            cacheReadCreditUnitsPerMillion: Math.round(preset.cacheReadUsd * 1000),
-          }))}>
-            {preset.label}
-          </Button>
-        ))}
-      </div>
+      <PricePresets t={t} rates={amounts} currency={fields.currency} apply={preset=>{
+        setAmounts(preset.rates);setConfirmed(false);
+        setFields({...fields,pricingRevision:"price-"+preset.model+"-"+preset.condition+"-"+crypto.randomUUID().slice(0,8),
+          currency:preset.currency,...suggestedCredits(preset.rates,1000)});
+      }}/>
       <div className="pm-form-grid">
-        <Field label={t.text("pricingRevision")}><Input value={fields.pricingRevision} onChange={(event) => update("pricingRevision", event.target.value)} required autoFocus /></Field>
-        <Field label={t.text("currency")}><Select value={fields.currency} onChange={(event) => update("currency", event.target.value as "USD" | "CNY")} options={[{ value: "USD", label: t.text("usd") }, { value: "CNY", label: t.text("cny") }]} /></Field>
+        <Field label={t.text("currency")}><Select value={fields.currency} onChange={(event) => {setConfirmed(false);setFields({...fields,currency:event.target.value as "USD"|"CNY",inputCreditUnitsPerMillion:0,outputCreditUnitsPerMillion:0,cacheReadCreditUnitsPerMillion:0,cacheWriteCreditUnitsPerMillion:0})}} options={[{ value: "USD", label: t.text("usd") }, { value: "CNY", label: t.text("cny") }]} /></Field>
         <h3>{t.text("providerRates")}</h3>
-        <NumberField label={t.text("inputProviderRate")} value={fields.inputProviderMicrosPerMillion} onChange={(value) => update("inputProviderMicrosPerMillion", value)} />
-        <NumberField label={t.text("outputProviderRate")} value={fields.outputProviderMicrosPerMillion} onChange={(value) => update("outputProviderMicrosPerMillion", value)} />
-        <NumberField label={t.text("cacheReadProviderRate")} value={fields.cacheReadProviderMicrosPerMillion} onChange={(value) => update("cacheReadProviderMicrosPerMillion", value)} />
-        <NumberField label={t.text("cacheWriteProviderRate")} value={fields.cacheWriteProviderMicrosPerMillion} onChange={(value) => update("cacheWriteProviderMicrosPerMillion", value)} />
+        {(["inputProviderRate","outputProviderRate","cacheReadProviderRate","cacheWriteProviderRate"] as const).map((key,index)=>
+          <Field key={key} label={t.text(key)}><Input value={amounts[index]} required inputMode="decimal" onChange={e=>{
+            setConfirmed(false);setAmounts(amounts.map((v,i)=>i===index?e.target.value:v));
+          }}/></Field>)}
         <h3>{t.text("creditRates")}</h3>
+        <p style={{gridColumn:"1/-1"}}>{t.locale==="zh-CN"?"内部额度和供应商成本分别设置。预设美元价格按 1 USD = 1,000 额度建议，切换币种后请重新填写额度。":"Credit rates are independent of cost. USD presets suggest 1,000 credits per USD."}</p>
         <NumberField label={t.text("inputCreditRate")} value={fields.inputCreditUnitsPerMillion} onChange={(value) => update("inputCreditUnitsPerMillion", value)} />
         <NumberField label={t.text("outputCreditRate")} value={fields.outputCreditUnitsPerMillion} onChange={(value) => update("outputCreditUnitsPerMillion", value)} min={1} />
         <NumberField label={t.text("cacheReadCreditRate")} value={fields.cacheReadCreditUnitsPerMillion} onChange={(value) => update("cacheReadCreditUnitsPerMillion", value)} />
         <NumberField label={t.text("cacheWriteCreditRate")} value={fields.cacheWriteCreditUnitsPerMillion} onChange={(value) => update("cacheWriteCreditUnitsPerMillion", value)} />
+<details style={{gridColumn:"1 / -1"}}><summary style={{cursor:"pointer",paddingBlock:8}}>{host.locale==="zh-CN"?"高级设置":host.locale==="ja-JP"?"詳細設定":"Advanced settings"}</summary>
+        <Field label={t.text("pricingRevision")}><Input value={fields.pricingRevision} onChange={(event) => update("pricingRevision", event.target.value)} required /></Field>
+</details>
       </div>
+      <label><Checkbox required checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> {t.text("priceConfirm")}</label>
       <MutationError mutation={mutation} t={t} /><FormActions mutation={mutation} t={t} onCancel={() => onOpenChange(false)} />
     </form>
   </DialogContent></Dialog>;
@@ -673,10 +778,27 @@ function autoRouteRevision(nextRevision: number): string {
   return `rev-v${nextRevision}-${Date.now().toString(36).slice(-4)}`;
 }
 
+type Binding=Pick<ModelRoute,"connectionKey"|"connectionRevision"|"upstreamModel"|"pricingRevision">;
+function bindingOf(item:Binding):Binding {
+  const {connectionKey,connectionRevision,upstreamModel,pricingRevision}=item;
+  return {connectionKey,connectionRevision,upstreamModel,pricingRevision};
+}
+
 function RouteDialog({ open, initialRoute, host, t, onOpenChange, onComplete }: DialogProps & { initialRoute?: ModelRoute }) {
+  const zh=t.locale==="zh-CN";
+  const [section,setSection]=useState<"basic"|"access"|"pool"|"limits">("basic");
+  const connections=useConnections(host,open);
+  const rates=useRelations(host,"routes",0);
   const makeInitial = (source?: ModelRoute): PublishRouteInput => {
-    if (source) {
-      const { status: _status, revision, routingPolicy, ...settings } = source;
+    if(!source)return {
+      routeKey:"",routeRevision:autoRouteRevision(1),expectedRevision:0,protocol:"openai_chat",
+      connectionKey:"",connectionRevision:"",upstreamModel:"",pricingRevision:"",
+      maxRequestBytes:1048576,maxOutputTokens:4096,maxRequestsPerMinute:60,maxConcurrentInvocations:4,
+      maxInvocationDurationMillis:60000,routingPolicy:{strategy:"primary",accessRules:[]}
+    };
+
+    const { status: _status, revision, routingPolicy, ...settings } = source;
+
       return {
         ...settings,
         routeRevision: autoRouteRevision(revision + 1),
@@ -689,39 +811,28 @@ function RouteDialog({ open, initialRoute, host, t, onOpenChange, onComplete }: 
           accessRules: routingPolicy.accessRules ? [...routingPolicy.accessRules] : [],
         } : { strategy: "primary", targets: [], fallbacks: [], overrides: [], accessRules: [] },
       };
-    }
-    return {
-      routeKey: "", routeRevision: autoRouteRevision(1), connectionKey: "", connectionRevision: "", pricingRevision: "", protocol: "openai_responses",
-      upstreamModel: "", maxRequestBytes: 1048576, maxOutputTokens: 4096, maxRequestsPerMinute: 60,
-      maxConcurrentInvocations: 4, maxInvocationDurationMillis: 60000, expectedRevision: 0,
-      routingPolicy: { strategy: "primary", targets: [], fallbacks: [], overrides: [] },
-    };
+
   };
   const [fields, setFields] = useState<PublishRouteInput>(() => makeInitial(initialRoute));
-  const templates = useRef(new Map<string, ModelRoute>());
+
   const mutation = useMutation();
-  useEffect(() => {
-    if (open) {
-      setFields(makeInitial(initialRoute));
-      mutation.reset();
-    } else {
-      mutation.reset();
-    }
-  }, [open, initialRoute]);
+
   const update = <K extends keyof PublishRouteInput>(key: K, value: PublishRouteInput[K]) => setFields((current) => ({ ...current, [key]: value }));
   const policy: RoutingPolicy = fields.routingPolicy ?? { strategy: "primary", targets: [], fallbacks: [], overrides: [] };
   const updatePolicy = (patch: Partial<RoutingPolicy>) => setFields((current) => ({ ...current, routingPolicy: { ...(current.routingPolicy ?? { strategy: "primary" }), ...patch } }));
 
   function addWeightedTarget() {
     const next: RouteTargetConfig = {
-      connectionKey: fields.connectionKey,
-      connectionRevision: fields.connectionRevision,
-      pricingRevision: fields.pricingRevision,
+      connectionKey: "",
+      connectionRevision: "",
+      pricingRevision: "",
       protocol: fields.protocol,
-      upstreamModel: fields.upstreamModel,
+      upstreamModel: "",
       weight: (policy.targets?.length ?? 0) === 0 ? 80 : 20,
     };
-    updatePolicy({ strategy: "weighted", targets: [...(policy.targets ?? []), next] });
+    const current=policy.targets??[];
+    const previous=current.length===1&&current[0]?.weight===100?[{...current[0],weight:80}]:current;
+    updatePolicy({strategy:"weighted",targets:[...previous,next]});
   }
 
   function updateWeightedTarget(idx: number, patch: Partial<RouteTargetConfig>) {
@@ -730,16 +841,16 @@ function RouteDialog({ open, initialRoute, host, t, onOpenChange, onComplete }: 
 
   function removeWeightedTarget(idx: number) {
     const list = (policy.targets ?? []).filter((_, i) => i !== idx);
-    updatePolicy({ targets: list });
+    updatePolicy({ targets: list.length===1 ? list.map(t=>({...t,weight:100})) : list });
   }
 
   function addFallback() {
     const next: RouteFallbackConfig = {
       connectionKey: "",
       connectionRevision: "",
-      pricingRevision: fields.pricingRevision,
+      pricingRevision: "",
       protocol: fields.protocol,
-      upstreamModel: fields.upstreamModel,
+      upstreamModel: "",
       onStatuses: [429, 500, 502, 503, 504],
       onTimeout: true,
     };
@@ -776,7 +887,7 @@ function RouteDialog({ open, initialRoute, host, t, onOpenChange, onComplete }: 
   }
 
   function addAccessRule() {
-    const next: ModelAccessRuleConfig = { effect: "allow", scopeType: "all", status: "active" };
+    const next: ModelAccessRuleConfig = { effect: "allow", scopeType: "user", scopeId: "", status: "active" };
     updatePolicy({ accessRules: [...(policy.accessRules ?? []), next] });
   }
 
@@ -791,83 +902,135 @@ function RouteDialog({ open, initialRoute, host, t, onOpenChange, onComplete }: 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     const effectiveRevision = fields.routeRevision.trim() || autoRouteRevision(fields.expectedRevision + 1);
-    const identifiers = [fields.routeKey, effectiveRevision, fields.connectionKey, fields.connectionRevision];
-    const valid = identifiers.every(validIdentifier) && validPricingIdentifier(fields.pricingRevision) && validModel(fields.upstreamModel) &&
+    const primary=policy.strategy==="weighted"?policy.targets?.[0]:fields;
+    if(!validIdentifier(fields.routeKey)){setSection("basic");mutation.markInvalid();return}
+    if(!primary||invalidTargets||invalidWeights||unavailable){setSection("pool");mutation.markInvalid();return}
+    const identifiers = [fields.routeKey, effectiveRevision, primary.connectionKey, primary.connectionRevision];
+    const valid = identifiers.every(validIdentifier) && validPricingIdentifier(primary.pricingRevision) && validModel(primary.upstreamModel) &&
       fields.maxRequestBytes > 0 && fields.maxRequestBytes <= 16 * 1024 * 1024 && fields.maxOutputTokens > 0 &&
       fields.maxRequestsPerMinute > 0 && fields.maxRequestsPerMinute <= 100000 && fields.maxConcurrentInvocations > 0 && fields.maxConcurrentInvocations <= 1000 &&
       fields.maxInvocationDurationMillis >= 1000 && fields.maxInvocationDurationMillis <= 300000 && nonNegativeInteger(fields.expectedRevision);
-    if (!valid) { mutation.markInvalid(); return; }
-    await mutation.run(() => publishRoute(host, { ...fields, routeRevision: effectiveRevision }), onComplete);
+    if(policy.accessRules?.some(rule=>rule.scopeType!=="all"&&!validIdentifier(rule.scopeId))){setSection("access");mutation.markInvalid();return;}
+    if (!valid || invalidTargets) {
+      setSection("limits");
+      mutation.markInvalid(); return;
+    }
+    await mutation.run(() => publishRoute(host, { ...fields,...bindingOf(primary), routeRevision: effectiveRevision }), onComplete);
   }
 
   const totalWeight = (policy.targets ?? []).reduce((sum, item) => sum + (Number.isFinite(item.weight) ? item.weight : 0), 0);
 
-  const quickRoutePresets: Array<{ label: string; routeKey: string; protocol: ModelProtocol; upstreamModel: string }> = [
-    { label: "GPT-4.1", routeKey: "gpt-4-1", protocol: "openai_chat", upstreamModel: "gpt-4.1" },
-    { label: "GPT-4o", routeKey: "gpt-4o", protocol: "openai_chat", upstreamModel: "gpt-4o" },
-    { label: "Claude Sonnet 4", routeKey: "claude-sonnet-4", protocol: "anthropic_messages", upstreamModel: "claude-sonnet-4-20250514" },
-    { label: "Gemini 2.5 Pro", routeKey: "gemini-2-5-pro", protocol: "google_generate_content", upstreamModel: "gemini-2.5-pro" },
-    { label: "Gemini 2.5 Flash", routeKey: "gemini-2-5-flash", protocol: "google_generate_content", upstreamModel: "gemini-2.5-flash" },
-    { label: "DeepSeek-V3", routeKey: "deepseek-v3", protocol: "openai_chat", upstreamModel: "deepseek-chat" },
-    { label: "Qwen-Max", routeKey: "qwen-max", protocol: "openai_chat", upstreamModel: "qwen-max" },
-  ];
+  const adaptive=policy.strategy==="low_cost"||policy.strategy==="low_latency";
+  const candidates = policy.strategy!=="weighted" ? [fields] : policy.targets ?? [];
+  const targets = [...candidates,...(policy.fallbacks??[])];
+  const invalidTargets = policy.overrides?.some(v=>!v.connectionKey || !v.upstreamModel || !v.pricingRevision || !v.scopeId.trim()) || (adaptive && !policy.fallbacks?.length) || !candidates.length || targets.some(v=>!v.connectionKey || !v.connectionRevision || !v.pricingRevision || !v.upstreamModel.trim()) ||
+    new Set(targets.map(v=>JSON.stringify([v.connectionKey.trim(),v.upstreamModel.trim()]))).size!==targets.length;
+  const unavailable=connections.items && [...targets,...policy.overrides??[]].some(v=>!connections.items?.some(c=>connectionId(c)===connectionId(v)));
+  const invalidWeights=policy.strategy==="weighted" && (totalWeight!==100 || policy.targets?.some(v=>!Number.isInteger(v.weight)||v.weight<1));
+  function targetField(target:Binding, pick:(value:Binding)=>void){
+    const connection=connections.items?.find(c=>connectionId(c)===connectionId(target));
+    const label=zh?"供应商模型":"Provider model";
+    const price=rates.prices?.find(p=>p.pricingRevision===target.pricingRevision);
+    return <>
+      <Field label={zh?"供应商连接":"Connection"}><praxis-choice config={{
+        label:zh?"供应商连接":"Connection",required:true,value:target.connectionKey?connectionId(target):"",
+        displayValue:connection?connection.provider+" · "+connection.connectionKey:target.connectionKey,
+        options:connections.items?.map(c=>({value:connectionId(c),label:c.provider+" · "+c.connectionKey,detail:safeHost(c.upstream)}))??[],
+        onPick:value=>{
+          const c=connections.items?.find(item=>connectionId(item)===value);
+          if(value===connectionId(target))return;
+          pick({connectionKey:c?.connectionKey??"",connectionRevision:c?.connectionRevision??"",upstreamModel:"",pricingRevision:""});
+        }
+      }}/></Field>
+      {target.connectionKey&&connections.items&&!connection&&<p role="alert">{zh?"此供应商连接已不可用，请重新选择。":"Select an active provider connection."}</p>}
+      <Field key={connectionId(target)} label={label}><praxis-choice config={{
+        label,required:true,value:target.upstreamModel,disabled:!connection,
+        placeholder:!connection?(zh?"先选择供应商连接":"Choose a connection"):undefined,
+        load:connection?async signal=>(await providerModels(host,connection,signal)).filter(validModel).map(value=>({value,label:value})):undefined,
+        onPick:value=>pick({...bindingOf(target),upstreamModel:value,pricingRevision:value===target.upstreamModel?target.pricingRevision:""})
+      }}/></Field>
+      <Field label={t.text("pricingRevision")}><praxis-choice config={{
+        label:t.text("pricingRevision"),required:true,value:target.pricingRevision,disabled:!target.upstreamModel,
+        options:rates.prices?.filter(p=>p.status==="published").map(p=>({value:p.pricingRevision,label:p.pricingRevision,
+          detail:p.currency+" · "+pricePerMillion(p.inputProviderMicrosPerMillion,t)+" / "+pricePerMillion(p.outputProviderMicrosPerMillion,t)}))??[],
+        emptyText:zh?"请先在模型供应商中创建计价方案":"Create a price plan first",
+        onPick:value=>pick({...bindingOf(target),pricingRevision:value})
+      }}/></Field>
+      {price&&<small>{zh?"每百万 Token 输入 / 输出":"Input / output per 1M"} · {price.currency} {pricePerMillion(price.inputProviderMicrosPerMillion,t)} / {pricePerMillion(price.outputProviderMicrosPerMillion,t)}</small>}
+    </>;
+  }
+  const title=initialRoute?(zh?"管理模型":"Manage model"):(zh?"新建模型":"New model");
+  const description=initialRoute?.routeKey??(zh?"Agent 使用此名称调用模型。请在路由规则中选择供应商和上游模型。":"Agents call this name. Select provider models in Routing.");
 
-  return <Dialog open={open} onOpenChange={(next) => { if (!mutation.loading) onOpenChange(next); }}><DialogContent title={initialRoute ? t.text("routeEditDialogTitle") : t.text("routeDialogTitle")} description={t.text("routeDialogDescription")} closeLabel={t.text("close")}>
-    <form className="pm-form" onSubmit={submit}>
-      {!initialRoute ? (
-        <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", alignItems: "center", marginBottom: "8px" }}>
-          <span style={{ fontSize: "12px", color: "#64748b" }}>快速模型预设：</span>
-          {quickRoutePresets.map((preset) => (
-            <Button key={preset.routeKey} type="button" variant="ghost" onClick={() => setFields((cur) => ({ ...cur, routeKey: preset.routeKey, protocol: preset.protocol, upstreamModel: preset.upstreamModel }))}>
-              {preset.label}
-            </Button>
+  return <Dialog open={open} onOpenChange={(next) => { if (!mutation.loading) onOpenChange(next); }}><DialogContent title={title} description={description} closeLabel={t.text("close")}>
+
+    <form className="pm-form" noValidate onSubmit={submit}>
+
+      <div data-praxis-tabs role="tablist" aria-label={t.text("details")}>
+        {(["basic","pool","access","limits"] as const).map((key,i)=><Button key={key} type="button" variant="ghost" role="tab" aria-selected={section===key} onClick={()=>setSection(key)}>{(t.locale==="zh-CN"?["基本信息","路由规则","使用权限","调用限制"]:["General","Routing","Access","Limits"])[i]}</Button>)}
+      </div>
+      <div hidden={section!=="basic"}><div className="pm-form-grid">
+        <Field label={zh?"模型名称（Agent 调用）":"Model name (Agent)"}><Input value={fields.routeKey} readOnly={!!initialRoute} required placeholder="coding-pro" onChange={e=>update("routeKey",e.target.value)}/></Field>
+        <Field label={t.text("protocol")}><Select value={fields.protocol} disabled={!!initialRoute} options={["openai_chat","openai_responses","anthropic_messages","google_generate_content"].map(value=>({value,label:protocolLabel(value as ModelProtocol)}))} onChange={e=>{
+          const protocol=e.target.value as ModelProtocol;
+          setFields(cur=>({...cur,protocol,routingPolicy:{strategy:"primary",accessRules:cur.routingPolicy?.accessRules},connectionKey:"",connectionRevision:"",pricingRevision:"",upstreamModel:""}));
+        }}/></Field>
+        <div className="pm-policy-section">
+          <div className="pm-policy-section__head"><strong>{zh?"路由目标":"Route targets"}</strong>
+          <Button type="button" variant="ghost" onClick={()=>setSection("pool")}>{zh?"选择模型":"Select models"}</Button></div>
+          {candidates.map((c,i)=><div key={i}>{c.upstreamModel?c.connectionKey+" · "+c.upstreamModel:(zh?"尚未选择模型":"No model selected")}</div>)}
+          <small>{zh?"各供应商需支持所选协议。":"All providers must support the selected protocol."}</small>
+          {!policy.accessRules?.some(r=>r.effect==="allow"&&r.status!=="disabled")&&<small>{zh?"尚未授权，发布后成员无法调用。":"No members have access yet."}</small>}
+        </div>
+      </div></div>
+
+      <div hidden={section!=="access"}>
+        <div className="pm-policy-section">
+          <div className="pm-policy-section__head">
+            <strong>使用权限 · 拒绝规则优先</strong>
+            <Button type="button" variant="ghost" onClick={addAccessRule}><Plus size={14} aria-hidden="true" />添加权限规则</Button>
+          </div>
+          {(policy.accessRules ?? []).map((rule, idx) => (
+            <div key={idx} className="pm-policy-item">
+              <div className="pm-policy-item__grid">
+                <Field label="动作">
+                  <Select value={rule.effect} onChange={(e) => updateAccessRule(idx, { effect: e.target.value as "allow" | "deny" })} options={[{ value: "allow", label: "允许 (Allow)" }, { value: "deny", label: "显式拒绝 (Deny)" }]} />
+                </Field>
+                <Field label={t.text("scopeType")}>
+                  <Select value={rule.scopeType} onChange={(e) => updateAccessRule(idx, { scopeType: e.target.value as ModelAccessRuleConfig["scopeType"], scopeId: "",includeSubOrgs:false })} options={[{ value: "all", label: "全员" }, { value: "organization", label: t.text("scopeOrganization") }, { value: "role", label: t.text("scopeRole") }, { value: "user", label: t.text("scopeUser") }]} />
+                </Field>
+                {rule.scopeType !== "all" ? <Field key={rule.scopeType} label="适用对象"><praxis-choice config={{label:"适用对象",value:rule.scopeId??"",custom:true,
+                  load:host.choices?.[rule.scopeType==="organization"?"organizations":rule.scopeType==="role"?"roles":"members"],
+                  onPick:value=>updateAccessRule(idx,{scopeId:value})}}/></Field> : null}
+                {rule.scopeType === "organization" ? <label className="pm-checkbox"><Checkbox checked={Boolean(rule.includeSubOrgs)} onChange={(e) => updateAccessRule(idx, { includeSubOrgs: e.target.checked })} /><span>包含下级组织</span></label> : null}
+              </div>
+              <Button type="button" variant="ghost" onClick={() => removeAccessRule(idx)}>{t.text("removeItem")}</Button>
+            </div>
           ))}
         </div>
-      ) : null}
-      <div className="pm-form-grid">
-        <Field label={t.text("routeKey")}>{initialRoute ? <Input value={fields.routeKey} readOnly /> : <praxis-choice config={{ label: t.text("routeKey"), value: fields.routeKey, required: true, custom: true,
-          load: signal => routeTemplates(host, templates.current, signal), onPick: (routeKey, item) => {
-            const source = item && templates.current.get(item.value);
-            if (!source) {
-              setFields(current => ({ ...current, routeKey, expectedRevision: 0, routeRevision: autoRouteRevision(1) }));
-              return;
-            }
-            setFields(makeInitial(source));
-          } }} />}</Field>
-        <Field label={t.text("protocol")}><Select value={fields.protocol} onChange={(event) => update("protocol", event.target.value as ModelProtocol)} options={[{ value: "openai_responses", label: "OpenAI Responses" }, { value: "openai_chat", label: "OpenAI Chat" }, { value: "anthropic_messages", label: "Anthropic Messages" }, { value: "google_generate_content", label: "Google Generate Content" }]} /></Field>
-        <h3>{t.text("targetGroup")}</h3>
-        <Field label={t.text("connectionKey")}>{host.hasCapability(modelCapabilities.connections) ? <praxis-choice config={{
-          label: t.text("connectionKey"), displayValue: fields.connectionKey, value: fields.connectionKey ? fields.connectionKey + "@" + fields.connectionRevision : "", required: true,
-          load: signal => provideChoices(host, "connections", signal), onPick: (_, item) => setFields(current => ({ ...current,
-            connectionKey: item?.meta?.connectionKey ?? "", connectionRevision: item?.meta?.connectionRevision ?? "" })) }} /> :
-          <Input value={fields.connectionKey} onChange={event => setFields({ ...fields, connectionKey: event.target.value, connectionRevision: "" })} required />}</Field>
-        <Field label={t.text("connectionRevision")}><Input value={fields.connectionRevision} readOnly={host.hasCapability(modelCapabilities.connections)} onChange={event => update("connectionRevision", event.target.value)} required /></Field>
-        <Field label={t.text("pricingRevision")}>{host.hasCapability(modelCapabilities.pricing) ? <praxis-choice config={{
-          label: t.text("pricingRevision"), value: fields.pricingRevision, required: true,
-          load: signal => provideChoices(host, "pricing", signal), onPick: value => update("pricingRevision", value) }} /> : <Input value={fields.pricingRevision} onChange={(event) => update("pricingRevision", event.target.value)} required />}</Field>
-        <Field label={t.text("upstreamModel")}><praxis-choice config={{ label: t.text("upstreamModel"), value: fields.upstreamModel, required: true, custom: true,
-          load: host.hasCapability(modelCapabilities.catalog) ? signal => provideChoices(host, "models", signal) : undefined,
-          onPick: value => update("upstreamModel", value) }} /></Field>
 
-        <h3>{t.text("routingPolicyColumn")}</h3>
-        <div style={{ gridColumn: "1 / -1", display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" }}>
-          <span style={{ fontSize: "12px", color: "#64748b" }}>策略模板：</span>
-          <Button type="button" variant="ghost" onClick={() => updatePolicy({ strategy: "primary", targets: [], fallbacks: [] })}>单主路由</Button>
-          <Button type="button" variant="ghost" onClick={() => addFallback()}>+ 高可用主备故障切换</Button>
-          <Button type="button" variant="ghost" onClick={() => updatePolicy({
-            strategy: "weighted",
-            targets: [
-              { connectionKey: fields.connectionKey, connectionRevision: fields.connectionRevision, pricingRevision: fields.pricingRevision, protocol: fields.protocol, upstreamModel: fields.upstreamModel, weight: 80 },
-              { connectionKey: fields.connectionKey, connectionRevision: fields.connectionRevision, pricingRevision: fields.pricingRevision, protocol: fields.protocol, upstreamModel: fields.upstreamModel, weight: 20 },
-            ],
-          })}>80/20 灰度权重</Button>
-        </div>
+      {!policy.accessRules?.length && <p>未授权时，成员无法调用此模型。</p>}</div>
+      <div hidden={section!=="limits"}><div className="pm-form-grid">
+        <NumberField label={t.text("maxRequestBytes")} value={fields.maxRequestBytes} onChange={(value) => update("maxRequestBytes", value)} min={1} />
+        <NumberField label={t.text("maxOutputTokens")} value={fields.maxOutputTokens} onChange={(value) => update("maxOutputTokens", value)} min={1} />
+        <NumberField label={t.text("maxRequestsPerMinute")} value={fields.maxRequestsPerMinute} onChange={(value) => update("maxRequestsPerMinute", value)} min={1} />
+        <NumberField label={t.text("maxConcurrentInvocations")} value={fields.maxConcurrentInvocations} onChange={(value) => update("maxConcurrentInvocations", value)} min={1} />
+        <NumberField label={t.text("maxInvocationDuration")} value={fields.maxInvocationDurationMillis} onChange={(value) => update("maxInvocationDurationMillis", value)} min={1000} />
+      </div>
+      </div>
+      <div hidden={section!=="pool"}><div className="pm-form-grid">
+        {(connections.failed||rates.failed)&&<p role="alert">{zh?"无法读取连接或计价方案，请检查权限。":"Connections or prices unavailable."}</p>}
+        {policy.strategy!=="weighted"&&<div className="pm-policy-section">
+          <strong>{zh?"主模型":"Primary model"}</strong>
+          <div className="pm-policy-item__grid">{targetField(fields,value=>setFields(cur=>({...cur,...value})))}</div>
+        </div>}
+
         <Field label={t.text("routingStrategy")}>
           <Select
             value={policy.strategy ?? "primary"}
             onChange={(event) => {
               const nextStrategy = event.target.value as RoutingStrategy;
-              if (nextStrategy === "weighted" && (policy.targets?.length ?? 0) === 0 && fields.connectionKey) {
+              if (nextStrategy === "weighted" && (policy.targets?.length ?? 0) === 0) {
                 updatePolicy({
                   strategy: "weighted",
                   targets: [{
@@ -880,40 +1043,37 @@ function RouteDialog({ open, initialRoute, host, t, onOpenChange, onComplete }: 
                   }],
                 });
               } else {
-                updatePolicy({ strategy: nextStrategy });
+                const primary=policy.targets?.[0];
+                if(primary)setFields(cur=>({...cur,...bindingOf(primary)}));
+                updatePolicy({strategy:nextStrategy,targets:[]});
               }
             }}
             options={[
               { value: "primary", label: t.text("strategyPrimary") },
               { value: "weighted", label: t.text("strategyWeighted") },
+              {value:"low_cost",label:"低成本优先"},
+              {value:"low_latency",label:"低延迟优先"},
             ]}
           />
         </Field>
-        <Field label={t.text("routeRevision")}><Input value={fields.routeRevision} onChange={(event) => update("routeRevision", event.target.value)} required /></Field>
 
+        {adaptive?<p style={{gridColumn:"1/-1"}}>请添加至少一个备用目标，与主目标一起排序。{policy.strategy==="low_cost"?"比较输入、输出各百万 Token 的合计价格，币种不同按配置顺序。":"未采样时按配置顺序各试一次，再按成功请求平均耗时排序。"}本实例取近 5 分钟最多 20 次调用。全部失败或至少 4 次且失败率 ≥ 50% 时暂停 30 秒。同次重试限相同定价，跨价在下次请求重新选择。探测可查看当前排序。</p>:null}
+        {invalidTargets && targets.length>1 && !policy.overrides?.some(v=>!v.scopeId.trim()) ? <p role="alert">请选择供应商模型，分流和备用目标中的连接与模型组合不能重复。</p> : null}
         {policy.strategy === "weighted" ? (
           <div className="pm-policy-section">
             <div className="pm-policy-section__head">
               <strong>{t.text("weightedTargetsGroup")} ({totalWeight}%)</strong>
-              <Button type="button" variant="ghost" onClick={addWeightedTarget}><Plus size={14} aria-hidden="true" />{t.text("addWeightedTarget")}</Button>
+              {invalidWeights&&<span role="alert">{zh?"权重总和须为 100%":"Weights must total 100%"}</span>}
+              <Button type="button" variant="ghost" disabled={(policy.targets?.length??0)>=10} onClick={addWeightedTarget}><Plus size={14} aria-hidden="true" />{t.text("addWeightedTarget")}</Button>
             </div>
             {(policy.targets ?? []).map((target, idx) => (
               <div key={idx} className="pm-policy-item">
                 <div className="pm-policy-item__grid">
-                  <Field label={t.text("connectionKey")}>{host.hasCapability(modelCapabilities.connections) ? <praxis-choice config={{
-                    label: t.text("connectionKey"), displayValue: target.connectionKey, value: target.connectionKey ? `${target.connectionKey}@${target.connectionRevision}` : "",
-                    load: signal => provideChoices(host, "connections", signal),
-                    onPick: (_, item) => updateWeightedTarget(idx, { connectionKey: item?.meta?.connectionKey ?? "", connectionRevision: item?.meta?.connectionRevision ?? "" }),
-                  }} /> : <Input value={target.connectionKey} onChange={(e) => updateWeightedTarget(idx, { connectionKey: e.target.value })} />}</Field>
-                  <Field label={t.text("pricingRevision")}>{host.hasCapability(modelCapabilities.pricing) ? <praxis-choice config={{
-                    label: t.text("pricingRevision"), value: target.pricingRevision,
-                    load: signal => provideChoices(host, "pricing", signal),
-                    onPick: value => updateWeightedTarget(idx, { pricingRevision: value }),
-                  }} /> : <Input value={target.pricingRevision} onChange={(e) => updateWeightedTarget(idx, { pricingRevision: e.target.value })} />}</Field>
-                  <Field label={t.text("upstreamModel")}><Input value={target.upstreamModel} onChange={(e) => updateWeightedTarget(idx, { upstreamModel: e.target.value })} /></Field>
+                  {targetField(target,value=>updateWeightedTarget(idx,value))}
+
                   <NumberField label={t.text("weightPercent")} value={target.weight} onChange={(w) => updateWeightedTarget(idx, { weight: w })} min={1} />
                 </div>
-                <Button type="button" variant="ghost" onClick={() => removeWeightedTarget(idx)}>{t.text("removeItem")}</Button>
+                <Button type="button" variant="ghost" disabled={policy.targets?.length===1} onClick={() => removeWeightedTarget(idx)}>{t.text("removeItem")}</Button>
               </div>
             ))}
           </div>
@@ -925,26 +1085,17 @@ function RouteDialog({ open, initialRoute, host, t, onOpenChange, onComplete }: 
               <strong>{t.text("fallbackChainGroup")}</strong>
               <praxis-tip label={t.text("fallbackChainGroup")} text={t.text("fallbackHint")} />
             </span>
-            <Button type="button" variant="ghost" onClick={addFallback}><Plus size={14} aria-hidden="true" />{t.text("addFallbackTarget")}</Button>
+            <Button type="button" variant="ghost" disabled={(policy.fallbacks?.length??0)>=5} onClick={()=>addFallback()}><Plus size={14} aria-hidden="true" />{t.text("addFallbackTarget")}</Button>
           </div>
           {(policy.fallbacks ?? []).map((fb, idx) => (
             <div key={idx} className="pm-policy-item">
               <div className="pm-policy-item__grid">
-                <Field label={t.text("connectionKey")}>{host.hasCapability(modelCapabilities.connections) ? <praxis-choice config={{
-                  label: t.text("connectionKey"), displayValue: fb.connectionKey, value: fb.connectionKey ? `${fb.connectionKey}@${fb.connectionRevision}` : "",
-                  load: signal => provideChoices(host, "connections", signal),
-                  onPick: (_, item) => updateFallback(idx, { connectionKey: item?.meta?.connectionKey ?? "", connectionRevision: item?.meta?.connectionRevision ?? "" }),
-                }} /> : <Input value={fb.connectionKey} onChange={(e) => updateFallback(idx, { connectionKey: e.target.value })} />}</Field>
-                <Field label={t.text("pricingRevision")}>{host.hasCapability(modelCapabilities.pricing) ? <praxis-choice config={{
-                  label: t.text("pricingRevision"), value: fb.pricingRevision,
-                  load: signal => provideChoices(host, "pricing", signal),
-                  onPick: value => updateFallback(idx, { pricingRevision: value }),
-                }} /> : <Input value={fb.pricingRevision} onChange={(e) => updateFallback(idx, { pricingRevision: e.target.value })} />}</Field>
-                <Field label={t.text("upstreamModel")}><Input value={fb.upstreamModel} onChange={(e) => updateFallback(idx, { upstreamModel: e.target.value })} /></Field>
+                {targetField(fb,value=>updateFallback(idx,value))}
+
                 <Field label={t.text("retryStatuses")}><Input value={(fb.onStatuses ?? [429, 500, 502, 503, 504]).join(",")} onChange={(e) => updateFallback(idx, { onStatuses: e.target.value.split(",").map((s) => Number(s.trim())).filter((n) => Number.isInteger(n) && n >= 400 && n <= 599) })} /></Field>
               </div>
               <div className="pm-policy-item__foot">
-                <label className="pm-checkbox"><input type="checkbox" checked={fb.onTimeout !== false} onChange={(e) => updateFallback(idx, { onTimeout: e.target.checked })} /><span>{t.text("retryOnTimeout")}</span></label>
+                <label className="pm-checkbox"><Checkbox checked={fb.onTimeout !== false} onChange={(e) => updateFallback(idx, { onTimeout: e.target.checked })} /><span>{t.text("retryOnTimeout")}</span></label>
                 <Button type="button" variant="ghost" onClick={() => removeFallback(idx)}>{t.text("removeItem")}</Button>
               </div>
             </div>
@@ -964,47 +1115,16 @@ function RouteDialog({ open, initialRoute, host, t, onOpenChange, onComplete }: 
               <div className="pm-policy-item__grid">
                 <Field label={t.text("scopeType")}><Select value={ov.scopeType} onChange={(e) => updateOverride(idx, { scopeType: e.target.value as OverrideScopeType })} options={[{ value: "organization", label: t.text("scopeOrganization") }, { value: "role", label: t.text("scopeRole") }, { value: "user", label: t.text("scopeUser") }]} /></Field>
                 <Field label={t.text("scopeId")}><Input value={ov.scopeId} onChange={(e) => updateOverride(idx, { scopeId: e.target.value })} placeholder="org-rd / role-admin / user-1" /></Field>
-                <Field label={t.text("connectionKey")}>{host.hasCapability(modelCapabilities.connections) ? <praxis-choice config={{
-                  label: t.text("connectionKey"), displayValue: ov.connectionKey, value: ov.connectionKey ? `${ov.connectionKey}@${ov.connectionRevision}` : "",
-                  load: signal => provideChoices(host, "connections", signal),
-                  onPick: (_, item) => updateOverride(idx, { connectionKey: item?.meta?.connectionKey ?? "", connectionRevision: item?.meta?.connectionRevision ?? "" }),
-                }} /> : <Input value={ov.connectionKey} onChange={(e) => updateOverride(idx, { connectionKey: e.target.value })} />}</Field>
-                <Field label={t.text("upstreamModel")}><Input value={ov.upstreamModel} onChange={(e) => updateOverride(idx, { upstreamModel: e.target.value })} /></Field>
+                {targetField(ov,value=>updateOverride(idx,value))}
+
               </div>
               <Button type="button" variant="ghost" onClick={() => removeOverride(idx)}>{t.text("removeItem")}</Button>
             </div>
           ))}
         </div>
 
-        <div className="pm-policy-section">
-          <div className="pm-policy-section__head">
-            <strong>模型访问权限规则 (M01)</strong>
-            <Button type="button" variant="ghost" onClick={addAccessRule}><Plus size={14} aria-hidden="true" />添加权限规则</Button>
-          </div>
-          {(policy.accessRules ?? []).map((rule, idx) => (
-            <div key={idx} className="pm-policy-item">
-              <div className="pm-policy-item__grid">
-                <Field label="动作">
-                  <Select value={rule.effect} onChange={(e) => updateAccessRule(idx, { effect: e.target.value as "allow" | "deny" })} options={[{ value: "allow", label: "允许 (Allow)" }, { value: "deny", label: "显式拒绝 (Deny)" }]} />
-                </Field>
-                <Field label={t.text("scopeType")}>
-                  <Select value={rule.scopeType} onChange={(e) => updateAccessRule(idx, { scopeType: e.target.value as ModelAccessRuleConfig["scopeType"], scopeId: "" })} options={[{ value: "all", label: "全员" }, { value: "organization", label: t.text("scopeOrganization") }, { value: "role", label: t.text("scopeRole") }, { value: "user", label: t.text("scopeUser") }]} />
-                </Field>
-                {rule.scopeType !== "all" ? <Field label={t.text("scopeId")}><Input value={rule.scopeId ?? ""} onChange={(e) => updateAccessRule(idx, { scopeId: e.target.value })} placeholder="org-rd / role-dev / user-1" /></Field> : null}
-                {rule.scopeType === "organization" ? <label className="pm-checkbox"><input type="checkbox" checked={Boolean(rule.includeSubOrgs)} onChange={(e) => updateAccessRule(idx, { includeSubOrgs: e.target.checked })} /><span>包含下级组织</span></label> : null}
-              </div>
-              <Button type="button" variant="ghost" onClick={() => removeAccessRule(idx)}>{t.text("removeItem")}</Button>
-            </div>
-          ))}
-        </div>
+      </div></div>
 
-        <h3>{t.text("limitsGroup")}</h3>
-        <NumberField label={t.text("maxRequestBytes")} value={fields.maxRequestBytes} onChange={(value) => update("maxRequestBytes", value)} min={1} />
-        <NumberField label={t.text("maxOutputTokens")} value={fields.maxOutputTokens} onChange={(value) => update("maxOutputTokens", value)} min={1} />
-        <NumberField label={t.text("maxRequestsPerMinute")} value={fields.maxRequestsPerMinute} onChange={(value) => update("maxRequestsPerMinute", value)} min={1} />
-        <NumberField label={t.text("maxConcurrentInvocations")} value={fields.maxConcurrentInvocations} onChange={(value) => update("maxConcurrentInvocations", value)} min={1} />
-        <NumberField label={t.text("maxInvocationDuration")} value={fields.maxInvocationDurationMillis} onChange={(value) => update("maxInvocationDurationMillis", value)} min={1000} />
-      </div>
       <MutationError mutation={mutation} t={t} /><FormActions mutation={mutation} t={t} onCancel={() => onOpenChange(false)} />
     </form>
   </DialogContent></Dialog>;
@@ -1016,7 +1136,7 @@ function DangerDialog({ target, host, t, onOpenChange, onComplete }: { target?: 
   useEffect(() => {
     if (!target) { setDisabledRevision(""); mutation.reset(); return; }
     if (target.kind === "routes") {
-      setDisabledRevision(`${target.value.routeRevision}-off-${Date.now().toString(36).slice(-4)}`);
+      setDisabledRevision("off-"+crypto.randomUUID());
     }
   }, [target]);
   if (!target || target.kind === "catalog") return null;
@@ -1031,7 +1151,6 @@ function DangerDialog({ target, host, t, onOpenChange, onComplete }: { target?: 
   }
   return <AlertDialog open onOpenChange={(next) => { if (!mutation.loading) onOpenChange(next); }}><AlertDialogContent title={copy.title} description={copy.description}>
     <form className="pm-form pm-danger-form" onSubmit={submit}>
-      {current.kind === "routes" ? <Field label={t.text("disabledRouteRevision")}><Input value={disabledRevision} onChange={(event) => setDisabledRevision(event.target.value)} required autoFocus /></Field> : null}
       <MutationError mutation={mutation} t={t} />
       <div className="pm-form-actions"><AlertDialogCancel asChild><Button type="button" disabled={mutation.loading}>{t.text("cancel")}</Button></AlertDialogCancel><Button variant="danger" disabled={mutation.loading}>{mutation.loading ? t.text("working") : copy.confirm}</Button></div>
     </form>
@@ -1099,7 +1218,7 @@ function searchable(item: DisplayItem): string {
 function details(item: DisplayItem, t: Translator): Array<[string, React.ReactNode]> {
   if (item.kind === "catalog") return [[t.text("routeKey"), <Code>{item.value.routeKey}</Code>], [t.text("routeRevision"), <Code>{item.value.routeRevision}</Code>], [t.text("model"), <Code>{item.value.model}</Code>], [t.text("protocol"), protocolLabel(item.value.protocol)], [t.text("maxOutputTokens"), t.number(item.value.maxOutputTokens)]];
   if (item.kind === "connections") return [[t.text("connectionKey"), <Code>{item.value.connectionKey}</Code>], [t.text("connectionRevision"), <Code>{item.value.connectionRevision}</Code>], [t.text("provider"), item.value.provider], [t.text("upstream"), <Code>{item.value.upstream}</Code>], [t.text("credentialSecretId"), <Code>{item.value.credentialSecretId}</Code>], [t.text("credentialGrantId"), <Code>{item.value.credentialGrantId}</Code>], [t.text("authScheme"), authLabel(item.value.authScheme, t)], ...(item.value.authHeaderName ? [[t.text("authHeaderName"), <Code>{item.value.authHeaderName}</Code>] as [string, React.ReactNode]] : [])];
-  if (item.kind === "pricing") return [[t.text("pricingRevision"), <Code>{item.value.pricingRevision}</Code>], [t.text("currency"), item.value.currency], [t.text("inputProviderRate"), t.number(item.value.inputProviderMicrosPerMillion)], [t.text("outputProviderRate"), t.number(item.value.outputProviderMicrosPerMillion)], [t.text("cacheReadProviderRate"), t.number(item.value.cacheReadProviderMicrosPerMillion)], [t.text("cacheWriteProviderRate"), t.number(item.value.cacheWriteProviderMicrosPerMillion)], [t.text("inputCreditRate"), t.number(item.value.inputCreditUnitsPerMillion)], [t.text("outputCreditRate"), t.number(item.value.outputCreditUnitsPerMillion)], [t.text("cacheReadCreditRate"), t.number(item.value.cacheReadCreditUnitsPerMillion)], [t.text("cacheWriteCreditRate"), t.number(item.value.cacheWriteCreditUnitsPerMillion)]];
+  if (item.kind === "pricing") return [[t.text("pricingRevision"), <Code>{item.value.pricingRevision}</Code>], [t.text("currency"), item.value.currency], [t.text("inputProviderRate"), pricePerMillion(item.value.inputProviderMicrosPerMillion,t)], [t.text("outputProviderRate"), pricePerMillion(item.value.outputProviderMicrosPerMillion,t)], [t.text("cacheReadProviderRate"), pricePerMillion(item.value.cacheReadProviderMicrosPerMillion,t)], [t.text("cacheWriteProviderRate"), pricePerMillion(item.value.cacheWriteProviderMicrosPerMillion,t)], [t.text("inputCreditRate"), t.number(item.value.inputCreditUnitsPerMillion)], [t.text("outputCreditRate"), t.number(item.value.outputCreditUnitsPerMillion)], [t.text("cacheReadCreditRate"), t.number(item.value.cacheReadCreditUnitsPerMillion)], [t.text("cacheWriteCreditRate"), t.number(item.value.cacheWriteCreditUnitsPerMillion)]];
   return [[t.text("routeKey"), <Code>{item.value.routeKey}</Code>], [t.text("routeRevision"), <Code>{item.value.routeRevision}</Code>], [t.text("connectionKey"), <Code>{item.value.connectionKey}</Code>], [t.text("connectionRevision"), <Code>{item.value.connectionRevision}</Code>], [t.text("pricingRevision"), <Code>{item.value.pricingRevision}</Code>], [t.text("protocol"), protocolLabel(item.value.protocol)], [t.text("upstreamModel"), <Code>{item.value.upstreamModel}</Code>], [t.text("maxRequestBytes"), t.number(item.value.maxRequestBytes)], [t.text("maxOutputTokens"), t.number(item.value.maxOutputTokens)], [t.text("maxRequestsPerMinute"), t.number(item.value.maxRequestsPerMinute)], [t.text("maxConcurrentInvocations"), t.number(item.value.maxConcurrentInvocations)], [t.text("maxInvocationDuration"), t.number(item.value.maxInvocationDurationMillis)]];
 }
 function dangerLabel(item: DisplayItem, t: Translator): string { return item.kind === "connections" ? t.text("revoke") : item.kind === "pricing" ? t.text("retire") : t.text("disable"); }
@@ -1107,7 +1226,10 @@ function dangerCopy(item: Exclude<DisplayItem, { kind: "catalog" }>, t: Translat
 function protocolLabel(value: ModelProtocol): string { if (value === "openai_responses") return "OpenAI Responses"; if (value === "openai_chat") return "OpenAI Chat"; if (value === "google_generate_content") return "Google Generate Content"; return "Anthropic Messages"; }
 function authLabel(value: AuthScheme, t: Translator): string { if (value === "bearer") return t.text("bearer"); if (value === "x_api_key") return t.text("xApiKey"); return t.text("customHeader"); }
 function safeHost(value: string): string { try { return new URL(value).host; } catch { return value; } }
-function validModel(value: string): boolean { return /^[A-Za-z0-9][A-Za-z0-9._:/@+\-]{0,255}$/.test(value); }
 function nonNegativeInteger(value: number): boolean { return Number.isSafeInteger(value) && value >= 0; }
-function asFailure(value: unknown): ApiFailure { return value instanceof ApiFailure ? value : new ApiFailure(503, "request_failed"); }
+function asFailure(value: unknown): ApiFailure {
+  if (value instanceof ApiFailure) return value;
+  const status = value instanceof Error && "status" in value && typeof value.status === "number" ? value.status : 503;
+  return new ApiFailure(status, "request_failed");
+}
 function failureText(error: ApiFailure, t: Translator): string { if (error.status === 403) return t.text("forbidden"); if (error.status === 409 || error.status === 412) return t.text("conflict"); if (error.status === 429) return t.text("rateLimited"); if (error.code === "invalid_response") return t.text("responseInvalid"); return t.text("mutationFailed"); }

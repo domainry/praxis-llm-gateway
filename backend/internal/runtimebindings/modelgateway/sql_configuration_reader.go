@@ -330,3 +330,21 @@ var (
 	_ handlers.ListRoutesCapabilities              = (*SQLConfigurationReader)(nil)
 	_ handlers.ListCatalogCapabilities             = (*SQLConfigurationReader)(nil)
 )
+
+func (reader *SQLConfigurationReader) DiscoveryConnection(ctx context.Context, tenant, key, revision string) (domain.ProviderConnectionRevision, error) {
+	var item domain.ProviderConnectionRevision
+	statement, args, err := query.NewSelectBuilder(reader.renderer, modelProviderConnectionTable).
+		Columns("tenant_id", "connection_key", "connection_revision", "provider", "upstream_origin", "credential_secret_id", "credential_grant_id", "credential_purpose", "auth_scheme", "auth_header_name", "status", "revision").
+		Where(query.And(query.Equal("tenant_id", tenant), query.Equal("connection_key", key), query.Equal("connection_revision", revision), query.Equal("status", "active"))).Build()
+	if err != nil {
+		return item, domain.ErrConfigurationUnavailable
+	}
+	err = reader.database.QueryRowContext(ctx, statement, args...).Scan(&item.TenantID, &item.ConnectionKey, &item.ConnectionRevision, &item.Provider, &item.Upstream, &item.CredentialSecretID, &item.CredentialGrantID, &item.CredentialPurpose, &item.AuthScheme, &item.AuthHeaderName, &item.Status, &item.Revision)
+	if errors.Is(err, sql.ErrNoRows) {
+		return item, domain.ErrCredentialUnavailable
+	}
+	if err != nil || item.Validate() != nil {
+		return item, domain.ErrConfigurationUnavailable
+	}
+	return item, nil
+}

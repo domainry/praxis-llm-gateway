@@ -47,6 +47,14 @@ func TestExternalDatabaseModelGatewayContract(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			if host.Driver() == "postgres" {
+				resolver, err := NewSQLRouteResolver(host.Database(), host.Renderer())
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Run("playground settles once", func(t *testing.T) { exercisePlaygroundSettlement(t, host, resolver) })
+				t.Run("route grant revisions", func(t *testing.T) { exerciseRouteGrants(t, host, resolver) })
+			}
 			runExternalConfigurationContract(t, host)
 			runExternalLedgerContract(t, host)
 			runExternalLimiterContract(t, host)

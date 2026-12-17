@@ -24,7 +24,17 @@ type ManagementRateLimiter interface {
 	AllowManagementRequest(context.Context, domain.ManagementRateLimitRequest) (domain.ManagementRateLimitDecision, error)
 }
 
+type SavedModelDiscoverer interface {
+	Discover(context.Context, domain.ManagementPrincipal, string, string, string) (domain.ModelPage, error)
+}
+type ModelDiscoverer interface {
+	DiscoverModels(context.Context, domain.ModelDiscovery) (domain.ModelPage, error)
+}
+
 type Dependencies struct {
+	Playground     InvokeFunction
+	SavedDiscovery SavedModelDiscoverer
+	Discovery      ModelDiscoverer
 	Authenticator  identitysdk.PrincipalAuthenticator
 	Authorization  identitysdk.Authorization
 	Operations     ManagementOperations
@@ -36,13 +46,16 @@ type Dependencies struct {
 }
 
 type managementHandler struct {
-	transport     http.Handler
-	security      *identityhttp.Middleware
-	authorization identitysdk.Authorization
-	operations    ManagementOperations
-	auditor       ManagementSecurityAuditor
-	rateLimiter   ManagementRateLimiter
-	clock         TimeSource
+	playground     InvokeFunction
+	savedDiscovery SavedModelDiscoverer
+	discovery      ModelDiscoverer
+	transport      http.Handler
+	security       *identityhttp.Middleware
+	authorization  identitysdk.Authorization
+	operations     ManagementOperations
+	auditor        ManagementSecurityAuditor
+	rateLimiter    ManagementRateLimiter
+	clock          TimeSource
 }
 
 func NewManagement(dependencies Dependencies) (http.Handler, error) {
@@ -71,6 +84,7 @@ func NewManagement(dependencies Dependencies) (http.Handler, error) {
 		return nil, err
 	}
 	handler := &managementHandler{
+		playground: dependencies.Playground, savedDiscovery: dependencies.SavedDiscovery, discovery: dependencies.Discovery,
 		authorization: dependencies.Authorization,
 		operations:    dependencies.Operations, auditor: dependencies.Auditor,
 		rateLimiter: dependencies.RateLimiter, clock: dependencies.Clock,
@@ -136,6 +150,8 @@ func (handler *managementHandler) endpoint(policy EndpointPolicy) (http.Handler,
 		endpoint = handler.listCatalog
 	case "connection.list":
 		endpoint = handler.listConnections
+	case "connection.discover":
+		endpoint = handler.discoverModels
 	case "connection.publish":
 		endpoint = handler.publishConnection
 	case "connection.revoke":
@@ -152,6 +168,11 @@ func (handler *managementHandler) endpoint(policy EndpointPolicy) (http.Handler,
 		endpoint = handler.publishRoute
 	case "route.disable":
 		endpoint = handler.disableRoute
+	case "route.playground":
+		invoke := policy
+		invoke.ExactPermission = protocol.ManagementPermission{Resource: "model", Action: "invoke"}
+		invoke.Capability = domain.CapabilityInvoke
+		return handler.requireCapability(invoke, handler.requireReauthorization(invoke, http.HandlerFunc(handler.runPlayground))), nil
 	case "route.probe":
 		endpoint = handler.probeRoute
 	default:
@@ -402,6 +423,13 @@ func (handler *managementHandler) publishRoute(response http.ResponseWriter, req
 	if input.RoutingPolicy != nil {
 		routingPolicy = *input.RoutingPolicy
 	}
+	if input.PublisherOnly {
+		if expectedRevision != 0 || len(routingPolicy.AccessRules) > 0 {
+			handler.reject(response, request, 400, "invalid_request", "content_contract_invalid")
+			return
+		}
+		routingPolicy.AccessRules = []domain.ModelAccessRule{{Effect: "allow", ScopeType: "user", ScopeID: principal.SubjectID, Status: "active"}}
+	}
 	route, replayed, err := handler.operations.PublishRoute(
 		request.Context(), principal,
 		PublishRouteCommand{
@@ -413,7 +441,7 @@ func (handler *managementHandler) publishRoute(response http.ResponseWriter, req
 			MaxRequestsPerMinute:        input.MaxRequestsPerMinute,
 			MaxConcurrentInvocations:    input.MaxConcurrentInvocations,
 			MaxInvocationDurationMillis: input.MaxInvocationDurationMillis,
-			RoutingPolicy:               routingPolicy,
+			Grants:                      input.Grants, RoutingPolicy: routingPolicy,
 		},
 	)
 	handler.writeVersionedMutationResult(
@@ -486,25 +514,7 @@ func catalogPrincipal(request *http.Request) (domain.CatalogPrincipal, error) {
 	if !ok || !principal.Known || !principal.HasPermission(domain.CapabilityCatalogRead) {
 		return domain.CatalogPrincipal{}, domain.ErrForbidden
 	}
-	var orgIDs []string
-	if strings.TrimSpace(principal.OrgID) != "" {
-		orgIDs = append(orgIDs, strings.TrimSpace(principal.OrgID))
-	}
-	ancestorOrgIDs := make([]string, 0, len(principal.OrgScopeIDs))
-	for _, id := range principal.OrgScopeIDs {
-		if trimmed := strings.TrimSpace(id); trimmed != "" {
-			ancestorOrgIDs = append(ancestorOrgIDs, trimmed)
-		}
-	}
-	roles := make([]string, 0, len(principal.Roles)+1)
-	if strings.TrimSpace(principal.RoleKey) != "" {
-		roles = append(roles, strings.TrimSpace(principal.RoleKey))
-	}
-	for _, r := range principal.Roles {
-		if key := strings.TrimSpace(r.Key); key != "" {
-			roles = append(roles, key)
-		}
-	}
+	orgIDs, ancestorOrgIDs, roles := modelSubjects(principal)
 	value := domain.CatalogPrincipal{
 		TenantID: principal.TenantID, SubjectID: principal.UserID,
 		AuthorizationRevision: principal.AuthorizationRevision,
@@ -632,4 +642,78 @@ func (handler *managementHandler) writeConfigurationError(response http.Response
 	default:
 		writeError(response, http.StatusInternalServerError, "internal_error")
 	}
+}
+
+func (handler *managementHandler) discoverModels(w http.ResponseWriter, r *http.Request) {
+	policy := endpointPolicyFromContext(r.Context())
+	var input struct {
+		domain.ModelDiscovery
+		KeyRef   string `json:"connection_key,omitempty"`
+		Revision string `json:"connection_revision,omitempty"`
+	}
+	if managementhttp.DecodeStrictJSON(r, policy.ManagementEndpointSecurityPolicy, &input) != nil {
+		handler.reject(w, r, 400, "invalid_request", "content_contract_invalid")
+		return
+	}
+	principal, err := managementPrincipal(r, domain.CapabilityConnectionManage)
+	if err != nil {
+		handler.writeConfigurationError(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	if handler.discovery == nil {
+		writeError(w, 503, "discovery_unavailable")
+		return
+	}
+	var page domain.ModelPage
+	if input.KeyRef != "" || input.Revision != "" {
+		if input.KeyRef == "" || input.Revision == "" || input.ModelDiscovery != (domain.ModelDiscovery{Cursor: input.Cursor}) {
+			writeError(w, 400, "invalid_request")
+			return
+		}
+		if handler.savedDiscovery == nil {
+			writeError(w, 503, "discovery_unavailable")
+			return
+		}
+		page, err = handler.savedDiscovery.Discover(r.Context(), principal, input.KeyRef, input.Revision, input.Cursor)
+	} else {
+		if input.Provider == "" || input.Upstream == "" || input.Key == "" || input.AuthScheme == "" {
+			writeError(w, 400, "invalid_request")
+			return
+		}
+		page, err = handler.discovery.DiscoverModels(r.Context(), input.ModelDiscovery)
+	}
+	switch {
+	case err == nil:
+		writeJSON(w, 200, page)
+	case errors.Is(err, domain.ErrCredentialUnavailable):
+		writeError(w, 422, "provider_credentials_rejected")
+	case errors.Is(err, domain.ErrInvalidRequest):
+		writeError(w, 400, "invalid_request")
+	default:
+		writeError(w, 502, "discovery_failed")
+	}
+}
+
+func modelSubjects(principal identitysdk.Principal) ([]string, []string, []string) {
+	var orgIDs []string
+	if strings.TrimSpace(principal.OrgID) != "" {
+		orgIDs = append(orgIDs, strings.TrimSpace(principal.OrgID))
+	}
+	ancestorOrgIDs := make([]string, 0, len(principal.OrgScopeIDs))
+	for _, id := range principal.OrgScopeIDs {
+		if trimmed := strings.TrimSpace(id); trimmed != "" {
+			ancestorOrgIDs = append(ancestorOrgIDs, trimmed)
+		}
+	}
+	roles := make([]string, 0, len(principal.Roles)+1)
+	if strings.TrimSpace(principal.RoleKey) != "" {
+		roles = append(roles, strings.TrimSpace(principal.RoleKey))
+	}
+	for _, r := range principal.Roles {
+		if key := strings.TrimSpace(r.Key); key != "" {
+			roles = append(roles, key)
+		}
+	}
+	return orgIDs, ancestorOrgIDs, roles
 }

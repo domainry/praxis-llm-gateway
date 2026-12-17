@@ -164,13 +164,18 @@ func (handler *managementHandler) requireReauthorization(policy EndpointPolicy, 
 			handler.reject(response, request, http.StatusServiceUnavailable, "identity_unavailable", "reauthorization_unavailable")
 			return
 		}
+		facts := identitysdk.ResourceFacts{
+			"tenant_id": identity.Principal.TenantID, "user_id": identity.Principal.UserID,
+			"authorization_revision": identity.Principal.AuthorizationRevision, "endpoint_policy": policy.ID,
+		}
+		if policy.ID == "route.playground" && policy.Capability == domain.CapabilityInvoke {
+			// The caller owns this invocation. Control independently verifies workspace ownership before dispatch.
+			facts["owner_user_id"] = identity.Principal.UserID
+		}
 		decision, err := handler.authorization.Reauthorize(request.Context(), identitysdk.DecisionRequest{
 			Identity: identity,
 			Access:   identitysdk.AccessRequest{ObjectKey: policy.ExactPermission.Resource, Action: policy.ExactPermission.Action},
-			Facts: identitysdk.ResourceFacts{
-				"tenant_id": identity.Principal.TenantID, "user_id": identity.Principal.UserID,
-				"authorization_revision": identity.Principal.AuthorizationRevision, "endpoint_policy": policy.ID,
-			},
+			Facts:    facts,
 		})
 		if err != nil {
 			handler.reject(response, request, http.StatusServiceUnavailable, "identity_unavailable", "reauthorization_failed")

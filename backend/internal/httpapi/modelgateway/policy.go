@@ -25,6 +25,7 @@ type EndpointPolicy struct {
 var managementEndpointPolicyTemplates = []EndpointPolicy{
 	managementPolicy("catalog.list", http.MethodGet, managementBasePath+"/catalog", domain.CapabilityCatalogRead, 0),
 	managementPolicy("connection.list", http.MethodGet, managementBasePath+"/connections", domain.CapabilityConnectionManage, 0),
+	managementPolicy("connection.discover", http.MethodPost, managementBasePath+"/connections/discover", domain.CapabilityConnectionManage, 16<<10),
 	managementPolicy("connection.publish", http.MethodPost, managementBasePath+"/connections", domain.CapabilityConnectionManage, 16<<10),
 	managementPolicy("connection.revoke", http.MethodPost, managementBasePath+"/connections/{connectionKey}/revisions/{connectionRevision}/revoke", domain.CapabilityConnectionManage, 0),
 	managementPolicy("pricing.list", http.MethodGet, managementBasePath+"/pricing-revisions", domain.CapabilityPricingManage, 0),
@@ -33,6 +34,7 @@ var managementEndpointPolicyTemplates = []EndpointPolicy{
 	managementPolicy("route.list", http.MethodGet, managementBasePath+"/routes", domain.CapabilityRouteManage, 0),
 	managementPolicy("route.publish", http.MethodPost, managementBasePath+"/routes", domain.CapabilityRouteManage, 32<<10),
 	managementPolicy("route.disable", http.MethodPost, managementBasePath+"/routes/{routeKey}/disable", domain.CapabilityRouteManage, 4<<10),
+	managementPolicy("route.playground", http.MethodPost, managementBasePath+"/routes/{routeKey}/playground", domain.CapabilityRouteManage, 64<<10),
 	managementPolicy("route.probe", http.MethodGet, managementBasePath+"/routes/{routeKey}/probe", domain.CapabilityRouteManage, 0),
 }
 
@@ -104,6 +106,26 @@ func managementFields(id string) []protocol.ManagementFieldPolicy {
 		return value
 	}
 	switch id {
+	case "route.playground":
+		return []protocol.ManagementFieldPolicy{
+			field("/route_revision", protocol.ManagementContentOpaqueID, true, 191),
+			field("/runtime_id", protocol.ManagementContentOpaqueID, true, 191),
+			field("/workspace_id", protocol.ManagementContentOpaqueID, true, 191),
+			field("/prompt", protocol.ManagementContentSecret, true, 8192),
+			enumeration("/protocol", true, "openai_chat", "openai_responses", "anthropic_messages", "google_generate_content"),
+		}
+	case "connection.discover":
+		upstream := field("/upstream", protocol.ManagementContentURL, false, 2048)
+		upstream.AllowedSchemes = []string{"https"}
+		return []protocol.ManagementFieldPolicy{
+			field("/connection_key", protocol.ManagementContentOpaqueID, false, 191),
+			field("/connection_revision", protocol.ManagementContentOpaqueID, false, 191),
+			field("/provider", protocol.ManagementContentOpaqueID, false, 191), upstream,
+			field("/api_key", protocol.ManagementContentSecret, false, 4096),
+			enumeration("/auth_scheme", false, "bearer", "x_api_key", "custom_header"),
+			field("/auth_header_name", protocol.ManagementContentOpaqueID, false, 191),
+			field("/cursor", protocol.ManagementContentPlainText, false, 2048),
+		}
 	case "connection.publish":
 		upstream := field("/upstream", protocol.ManagementContentURL, true, 2048)
 		upstream.AllowedSchemes = []string{"https"}
@@ -124,7 +146,17 @@ func managementFields(id string) []protocol.ManagementFieldPolicy {
 			enumeration("/currency", true, "USD", "CNY"),
 		}
 	case "route.publish":
-		return []protocol.ManagementFieldPolicy{
+		fields := []protocol.ManagementFieldPolicy{
+			field("/grants/*/connection_key", protocol.ManagementContentOpaqueID, true, 191),
+			field("/grants/*/connection_revision", protocol.ManagementContentOpaqueID, true, 191),
+			field("/grants/*/grant_id", protocol.ManagementContentOpaqueID, true, 191),
+			enumeration("/routing_policy/strategy", false, "primary", "weighted", "low_cost", "low_latency"),
+			field("/routing_policy/overrides/*/scope_type", protocol.ManagementContentOpaqueID, false, 64),
+			field("/routing_policy/overrides/*/scope_id", protocol.ManagementContentOpaqueID, false, 191),
+			field("/routing_policy/access_rules/*/scope_type", protocol.ManagementContentOpaqueID, false, 64),
+			field("/routing_policy/access_rules/*/scope_id", protocol.ManagementContentOpaqueID, false, 191),
+			field("/routing_policy/access_rules/*/effect", protocol.ManagementContentOpaqueID, false, 64),
+			field("/routing_policy/access_rules/*/status", protocol.ManagementContentOpaqueID, false, 64),
 			field("/route_key", protocol.ManagementContentOpaqueID, true, 191),
 			field("/route_revision", protocol.ManagementContentOpaqueID, true, 191),
 			field("/connection_key", protocol.ManagementContentOpaqueID, true, 191),
@@ -133,6 +165,16 @@ func managementFields(id string) []protocol.ManagementFieldPolicy {
 			enumeration("/protocol", true, string(domain.ProtocolOpenAIResponses), string(domain.ProtocolOpenAIChat), string(domain.ProtocolAnthropic), string(domain.ProtocolGoogleGenerateContent)),
 			field("/upstream_model", protocol.ManagementContentPlainText, true, 256),
 		}
+		for _, group := range []string{"targets", "fallbacks", "overrides"} {
+			prefix := "/routing_policy/" + group + "/*/"
+			fields = append(fields,
+				field(prefix+"connection_key", protocol.ManagementContentOpaqueID, false, 191),
+				field(prefix+"connection_revision", protocol.ManagementContentOpaqueID, false, 191),
+				field(prefix+"pricing_revision", protocol.ManagementContentOpaqueID, false, 200),
+				field(prefix+"protocol", protocol.ManagementContentOpaqueID, false, 64),
+				field(prefix+"upstream_model", protocol.ManagementContentPlainText, false, 256))
+		}
+		return fields
 	case "route.disable":
 		return []protocol.ManagementFieldPolicy{
 			field("/disabled_route_revision", protocol.ManagementContentOpaqueID, true, 191),

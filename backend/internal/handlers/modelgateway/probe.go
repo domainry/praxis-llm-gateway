@@ -93,6 +93,12 @@ func ProbeRoute(
 		}
 		results = append(results, item)
 	}
+	if decision.RoutingPolicy.Adaptive() {
+		_, scores := historyOf(capabilities).rank(decision, candidates, capabilities.Now())
+		for i, t := range candidates {
+			results[i].Selection = scores[historyKey(decision, t)]
+		}
+	}
 	return domain.RouteProbeResult{
 		RouteKey:      decision.RouteKey,
 		RouteRevision: decision.RouteRevision,

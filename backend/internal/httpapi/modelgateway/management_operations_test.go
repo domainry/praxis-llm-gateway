@@ -126,7 +126,7 @@ func (adapter managementOperationsTestAdapter) PublishRoute(
 		MaxOutputTokens: command.MaxOutputTokens, MaxRequestsPerMinute: command.MaxRequestsPerMinute,
 		MaxConcurrentInvocations:    command.MaxConcurrentInvocations,
 		MaxInvocationDurationMillis: command.MaxInvocationDurationMillis,
-		RoutingPolicy:               command.RoutingPolicy,
+		Grants:                      command.Grants, RoutingPolicy: command.RoutingPolicy,
 	})
 }
 

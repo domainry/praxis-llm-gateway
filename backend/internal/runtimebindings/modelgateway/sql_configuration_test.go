@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/domainry/praxis-llm-gateway/internal/composition/databasehost"
 	domain "github.com/domainry/praxis-llm-gateway/internal/domain/modelgateway"
 	handlers "github.com/domainry/praxis-llm-gateway/internal/handlers/modelgateway"
 )
@@ -633,6 +634,7 @@ func configurationPricing(revision string) domain.PricingSnapshot {
 
 func configurationRouteCommand(revision string, expected int64) handlers.PublishRouteCommand {
 	return handlers.PublishRouteCommand{
+		Grants:     []domain.RouteGrant{{ConnectionKey: "provider", ConnectionRevision: "connection-1", GrantID: "grant-" + revision}},
 		MutationID: "mutation-" + revision, RouteKey: "primary", RouteRevision: revision, ExpectedRevision: expected,
 		ConnectionKey: "provider", ConnectionRevision: "connection-1", PricingRevision: "pricing-1",
 		Protocol: domain.ProtocolOpenAIResponses, UpstreamModel: "gpt-5", MaxRequestBytes: 1024 * 1024,
@@ -643,6 +645,7 @@ func configurationRouteCommand(revision string, expected int64) handlers.Publish
 
 func configurationRoute(tenantID, revision string) domain.RouteDefinition {
 	return domain.RouteDefinition{
+		Grants:   []domain.RouteGrant{{ConnectionKey: "provider", ConnectionRevision: "connection-1", GrantID: "grant-" + revision}},
 		TenantID: tenantID, RouteKey: "primary", RouteRevision: revision, ConnectionKey: "provider",
 		ConnectionRevision: "connection-1", PricingRevision: "pricing-1", Protocol: domain.ProtocolOpenAIResponses,
 		UpstreamModel: "gpt-5", MaxRequestBytes: 1024 * 1024, MaxOutputTokens: 4096,
@@ -653,4 +656,67 @@ func configurationRoute(tenantID, revision string) domain.RouteDefinition {
 
 func configurationWriterTestTime() time.Time {
 	return time.Date(2026, time.December, 8, 12, 0, 0, 0, time.UTC)
+}
+
+func exerciseRouteGrants(t *testing.T, host *databasehost.Host, resolver *SQLRouteResolver) {
+	t.Helper()
+	writer, err := NewSQLConfigurationWriter(host.Database(), host.Profile(), host.Renderer())
+	if err != nil {
+		t.Fatal(err)
+	}
+	principal := configurationPrincipal("tenant-route-grants", domain.CapabilityRouteManage)
+	for _, revision := range []string{"connection-1", "connection-2"} {
+		cmd := validConnectionCommand()
+		cmd.MutationID = "create-" + revision
+		cmd.ConnectionRevision = revision
+		cmd.CredentialGrantID = "setup-" + revision
+		if _, _, err := handlers.PublishConnection(t.Context(), writer, configurationPrincipal("tenant-route-grants", domain.CapabilityConnectionManage), cmd); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := handlers.PublishPricing(t.Context(), writer, configurationPrincipal("tenant-route-grants", domain.CapabilityPricingManage), handlers.PublishPricingCommand{MutationID: "pricing", Pricing: configurationPricing("pricing-1")}); err != nil {
+		t.Fatal(err)
+	}
+	publish := func(key, rev string, expected int64) {
+		t.Helper()
+		cmd := configurationRouteCommand(rev, expected)
+		cmd.MutationID = "publish-" + key + "-" + rev
+		cmd.RouteKey = key
+		cmd.Grants[0].GrantID = key + "-" + rev + "-main"
+		cmd.RoutingPolicy = domain.RoutingPolicy{
+			Strategy:  "weighted",
+			Targets:   []domain.RouteTarget{{ConnectionKey: "provider", ConnectionRevision: "connection-2", PricingRevision: "pricing-1", Protocol: cmd.Protocol, UpstreamModel: "model-b", Weight: 100}},
+			Fallbacks: []domain.RouteFallback{{ConnectionKey: "provider", ConnectionRevision: "connection-2", PricingRevision: "pricing-1", Protocol: cmd.Protocol, UpstreamModel: "model-c"}},
+			Overrides: []domain.RouteOverride{{ScopeType: "user", ScopeID: "user-a", ConnectionKey: "provider", ConnectionRevision: "connection-2", PricingRevision: "pricing-1", Protocol: cmd.Protocol, UpstreamModel: "model-d"}},
+		}
+		if _, _, err := handlers.PublishRoute(t.Context(), writer, principal, cmd); !errors.Is(err, domain.ErrConfigurationInvalid) {
+			t.Fatalf("missing secondary grant: %v", err)
+		}
+		cmd.Grants = append(cmd.Grants, domain.RouteGrant{ConnectionKey: "provider", ConnectionRevision: "connection-2", GrantID: key + "-" + rev + "-secondary"})
+		if _, _, err := handlers.PublishRoute(t.Context(), writer, principal, cmd); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(key, rev string) {
+		t.Helper()
+		route, err := resolver.Resolve(t.Context(), validRoutePrincipal("tenant-route-grants"), key, rev)
+		if err != nil || route.CredentialGrantID != key+"-"+rev+"-main" || len(route.ResolvedFallbacks) != 1 || len(route.ResolvedOverrides) != 1 || len(route.ResolvedTargets) != 1 {
+			t.Fatalf("resolve %s %s: %v %+v", key, rev, err, route)
+		}
+		for _, target := range []domain.ResolvedRouteTarget{route.ResolvedTargets[0], route.ResolvedFallbacks[0], route.ResolvedOverrides[0].Target} {
+			if target.CredentialGrantID != key+"-"+rev+"-secondary" {
+				t.Fatalf("wrong grant %s", target.CredentialGrantID)
+			}
+		}
+	}
+	publish("chat", "r1", 0)
+	publish("code", "r1", 0)
+	check("chat", "r1")
+	check("code", "r1")
+	publish("chat", "r2", 1)
+	check("chat", "r2")
+	check("code", "r1")
+	if _, err := resolver.Resolve(t.Context(), validRoutePrincipal("tenant-route-grants"), "chat", "r1"); err == nil {
+		t.Fatal("retired route still resolved")
+	}
 }

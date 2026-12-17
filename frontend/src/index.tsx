@@ -1,12 +1,13 @@
+import {provideChoices} from "./choices";
 import { createRoot } from "react-dom/client";
 import { assertHost, modelCapabilities, type ModelWorkArea, type MountedPraxisModelModule, type PraxisModelHost } from "./contracts";
 import { ModelManagementPage } from "./ModelManagementPage";
 import styles from "./styles.css?inline";
 
-const styleMarker = "praxis-llm-gateway-module-v0.2.12";
+const styleMarker = "praxis-llm-gateway-module-v0.2.21";
 let mountCount = 0;
 type Mount = (container: HTMLElement, host: PraxisModelHost) => MountedPraxisModelModule;
-type SourceModuleRegistration = { moduleKey: string; ownerService: string; version: string; exports: Record<string, Mount> };
+type SourceModuleRegistration = { provideChoices: typeof provideChoices; moduleKey: string; ownerService: string; version: string; exports: Record<string, Mount> };
 
 declare global {
   interface Window {
@@ -47,10 +48,10 @@ function ensureStyles() {
   document.head.append(element);
 }
 
-window.__PRAXIS_CONSOLE_SOURCE_MODULE_REGISTRY_V1__?.register({
+window.__PRAXIS_CONSOLE_SOURCE_MODULE_REGISTRY_V1__?.register({ provideChoices,
   moduleKey: "praxis-llm-gateway",
   ownerService: "praxis-llm-gateway",
-  version: "0.2.12",
+  version: "0.2.21",
   exports: {
     mountPraxisModelCatalogModule,
     mountPraxisModelConnectionsModule,

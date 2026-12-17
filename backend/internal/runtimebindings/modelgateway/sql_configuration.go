@@ -254,7 +254,7 @@ func (writer *SQLConfigurationWriter) PublishRoute(
 	now time.Time,
 ) (bool, error) {
 	if writer == nil || writer.database == nil || writer.profile == nil || writer.renderer == nil ||
-		ctx == nil || route.Validate() != nil || route.Status != modelRoutePublished || now.IsZero() ||
+		ctx == nil || route.Validate() != nil || route.ValidateGrants() != nil || route.Status != modelRoutePublished || now.IsZero() ||
 		expectedRevision < 0 || expectedRevision == math.MaxInt64 || route.Revision != expectedRevision+1 ||
 		mutation.Validate(route.TenantID, domain.CapabilityRouteManage, domain.OperationRoutePublish) != nil ||
 		mutation.CommandDigest != domain.ConfigurationMutationFingerprint(
@@ -306,6 +306,15 @@ func (writer *SQLConfigurationWriter) PublishRoute(
 		}
 		if updated != 1 {
 			return false, domain.ErrConfigurationConflict
+		}
+	}
+	for _, g := range route.Grants {
+		stmt, args, err := query.NewInsertBuilder(writer.renderer, modelRouteGrantTable).Columns("tenant_id", "route_key", "route_revision", "connection_key", "connection_revision", "credential_grant_id").Values(route.TenantID, route.RouteKey, route.RouteRevision, g.ConnectionKey, g.ConnectionRevision, g.GrantID).Build()
+		if err != nil {
+			return false, domain.ErrConfigurationUnavailable
+		}
+		if _, err := transaction.ExecContext(ctx, stmt, args...); err != nil {
+			return false, classifyConfigurationError(writer.profile, err)
 		}
 	}
 	if err := upsertRoutePolicy(ctx, transaction, writer.renderer, route, now); err != nil {

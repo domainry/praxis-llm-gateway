@@ -106,7 +106,7 @@ func (client *ContextClient) AdmitContext(ctx context.Context, request domain.Co
 	) {
 		return domain.ContextAdmission{}, domain.ErrContextRejected
 	}
-	payload := contextAdmissionPayload{
+	payload := contextAdmissionPayload{Actor: request.Actor,
 		ContractVersion: "context-admission-v1",
 		IdempotencyKey:  contextAdmissionID(request),
 		RuntimeID:       request.RuntimeID, WorkspaceID: request.WorkspaceID, RequestID: request.RequestID,
@@ -170,17 +170,18 @@ func contextAdmissionID(request domain.ContextAdmissionRequest) string {
 }
 
 type contextAdmissionPayload struct {
-	ContractVersion string `json:"contract_version"`
-	IdempotencyKey  string `json:"idempotency_key"`
-	RuntimeID       string `json:"runtime_id"`
-	WorkspaceID     string `json:"workspace_id"`
-	RequestID       string `json:"request_id"`
-	RouteKey        string `json:"route_key"`
-	RouteRevision   string `json:"route_revision"`
-	ContextID       string `json:"context_id"`
-	Source          string `json:"source"`
-	MediaType       string `json:"media_type"`
-	Content         string `json:"content"`
+	Actor           *domain.PlaygroundActor `json:"actor,omitempty"`
+	ContractVersion string                  `json:"contract_version"`
+	IdempotencyKey  string                  `json:"idempotency_key"`
+	RuntimeID       string                  `json:"runtime_id"`
+	WorkspaceID     string                  `json:"workspace_id"`
+	RequestID       string                  `json:"request_id"`
+	RouteKey        string                  `json:"route_key"`
+	RouteRevision   string                  `json:"route_revision"`
+	ContextID       string                  `json:"context_id"`
+	Source          string                  `json:"source"`
+	MediaType       string                  `json:"media_type"`
+	Content         string                  `json:"content"`
 }
 
 type contextAdmissionResponse struct {

@@ -11,6 +11,8 @@ import (
 const (
 	RoutingStrategyPrimary  = "primary"
 	RoutingStrategyWeighted = "weighted"
+	RoutingStrategyCost     = "low_cost"
+	RoutingStrategyLatency  = "low_latency"
 
 	OverrideScopeOrganization = "organization"
 	OverrideScopeRole         = "role"
@@ -103,20 +105,35 @@ type ResolvedRouteOverride struct {
 	Target    ResolvedRouteTarget
 }
 
+func (p RoutingPolicy) Adaptive() bool {
+	return p.Strategy == RoutingStrategyCost || p.Strategy == RoutingStrategyLatency
+}
+
+type Selection struct {
+	Rank     int     `json:"rank"`
+	Excluded bool    `json:"excluded"`
+	Mixed    bool    `json:"incomparable"`
+	Currency string  `json:"currency"`
+	Cost     float64 `json:"cost"`
+	Samples  int     `json:"samples"`
+	Failures int     `json:"failures"`
+	MeanMs   float64 `json:"mean_ms"`
+}
 type RouteProbeTargetResult struct {
-	Role                string `json:"role"`
-	ConnectionKey       string `json:"connection_key"`
-	ConnectionRevision  string `json:"connection_revision"`
-	Provider            string `json:"provider"`
-	Upstream            string `json:"upstream"`
-	UpstreamModel       string `json:"upstream_model"`
-	Reachable           bool   `json:"reachable"`
-	HTTPStatus          int    `json:"http_status"`
-	LatencyMillis       int64  `json:"latency_ms"`
-	ErrorClass          string `json:"error_class,omitempty"`
-	CredentialValid     *bool  `json:"credential_valid,omitempty"`
-	TestInvokeStatus    string `json:"test_invoke_status,omitempty"`
-	TestInvokeLatencyMs int64  `json:"test_invoke_latency_ms,omitempty"`
+	Selection           *Selection `json:"selection,omitempty"`
+	Role                string     `json:"role"`
+	ConnectionKey       string     `json:"connection_key"`
+	ConnectionRevision  string     `json:"connection_revision"`
+	Provider            string     `json:"provider"`
+	Upstream            string     `json:"upstream"`
+	UpstreamModel       string     `json:"upstream_model"`
+	Reachable           bool       `json:"reachable"`
+	HTTPStatus          int        `json:"http_status"`
+	LatencyMillis       int64      `json:"latency_ms"`
+	ErrorClass          string     `json:"error_class,omitempty"`
+	CredentialValid     *bool      `json:"credential_valid,omitempty"`
+	TestInvokeStatus    string     `json:"test_invoke_status,omitempty"`
+	TestInvokeLatencyMs int64      `json:"test_invoke_latency_ms,omitempty"`
 }
 
 type RouteProbeResult struct {
@@ -239,6 +256,10 @@ func (policy RoutingPolicy) Validate(routeProtocol Protocol) error {
 		if len(policy.Targets) > maxRouteTargets {
 			return ErrConfigurationInvalid
 		}
+	case RoutingStrategyCost, RoutingStrategyLatency:
+		if len(policy.Targets) != 0 || len(policy.Fallbacks) == 0 {
+			return ErrConfigurationInvalid
+		}
 	case RoutingStrategyWeighted:
 		if len(policy.Targets) == 0 || len(policy.Targets) > maxRouteTargets {
 			return ErrConfigurationInvalid
@@ -246,8 +267,14 @@ func (policy RoutingPolicy) Validate(routeProtocol Protocol) error {
 	default:
 		return ErrConfigurationInvalid
 	}
+	seen := map[[2]string]bool{}
 	totalWeight := 0
 	for _, target := range policy.Targets {
+		key := [2]string{target.ConnectionKey, target.UpstreamModel}
+		if seen[key] {
+			return ErrConfigurationInvalid
+		}
+		seen[key] = true
 		if err := validateTargetBinding(target.ConnectionKey, target.ConnectionRevision, target.PricingRevision, target.Protocol, target.UpstreamModel, routeProtocol); err != nil {
 			return err
 		}
@@ -263,6 +290,11 @@ func (policy RoutingPolicy) Validate(routeProtocol Protocol) error {
 		return ErrConfigurationInvalid
 	}
 	for _, fb := range policy.Fallbacks {
+		key := [2]string{fb.ConnectionKey, fb.UpstreamModel}
+		if seen[key] {
+			return ErrConfigurationInvalid
+		}
+		seen[key] = true
 		if err := validateTargetBinding(fb.ConnectionKey, fb.ConnectionRevision, fb.PricingRevision, fb.Protocol, fb.UpstreamModel, routeProtocol); err != nil {
 			return err
 		}

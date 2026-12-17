@@ -44,6 +44,13 @@ func TestSQLConfigurationReaderListsOnlyRequestedTenant(t *testing.T) {
 		connections[2].CredentialSecretID != tenantASecond.secretID {
 		t.Fatalf("connections=%#v error=%v", connections, err)
 	}
+	found, err := reader.DiscoveryConnection(t.Context(), "tenant-a", connections[0].ConnectionKey, connections[0].ConnectionRevision)
+	if err != nil || found != connections[0] {
+		t.Fatal("discovery missed exact revision", err)
+	}
+	if _, err := reader.DiscoveryConnection(t.Context(), "tenant-other", found.ConnectionKey, found.ConnectionRevision); err == nil {
+		t.Fatal("cross tenant discovery")
+	}
 	connectionTail, err := reader.ListConnectionRevisions(
 		t.Context(), "tenant-a", handlers.ConnectionRevisionCursor{
 			ConnectionKey: connections[0].ConnectionKey, ConnectionRevision: connections[0].ConnectionRevision,

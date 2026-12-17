@@ -182,6 +182,7 @@ func RetirePricing(
 }
 
 type PublishRouteCommand struct {
+	Grants                      []domain.RouteGrant
 	MutationID                  string
 	RouteKey                    string
 	RouteRevision               string
@@ -231,11 +232,11 @@ func PublishRoute(
 		MaxRequestsPerMinute:        command.MaxRequestsPerMinute,
 		MaxConcurrentInvocations:    command.MaxConcurrentInvocations,
 		MaxInvocationDurationMillis: command.MaxInvocationDurationMillis,
-		RoutingPolicy:               command.RoutingPolicy,
-		Status:                      "published",
-		Revision:                    command.ExpectedRevision + 1,
+		Grants:                      command.Grants, RoutingPolicy: command.RoutingPolicy,
+		Status:   "published",
+		Revision: command.ExpectedRevision + 1,
 	}
-	if command.ExpectedRevision < 0 || command.ExpectedRevision == math.MaxInt64 || route.Validate() != nil {
+	if command.ExpectedRevision < 0 || command.ExpectedRevision == math.MaxInt64 || route.Validate() != nil || route.ValidateGrants() != nil {
 		return domain.RouteDefinition{}, false, domain.ErrConfigurationInvalid
 	}
 	mutation, err := domain.NewRouteConfigurationMutation(principal, command.MutationID, route, command.ExpectedRevision)

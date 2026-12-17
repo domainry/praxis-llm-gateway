@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { ApiFailure, parseConnection, validHeaderName, validHTTPSURL } from "../src/project-client";
+import { ApiFailure, issueRouteGrants, parseConnection, validHeaderName, validHTTPSURL } from "../src/project-client";
 
 const connection = {
   connection_key: "openai",
@@ -39,4 +39,28 @@ test("provider upstream accepts only an HTTPS origin", () => {
   assert.equal(validHTTPSURL("https://user:secret@api.openai.com"), false);
   assert.equal(validHTTPSURL("http://api.openai.com"), false);
   assert.equal(validHTTPSURL("https://localhost"), false);
+});
+
+test("one grant per referenced connection revision for every route publication", async () => {
+  const target = {connectionKey:"openai", connectionRevision:"2026-12-11", pricingRevision:"p1", protocol:"openai_chat" as const, upstreamModel:"example"};
+  const other = {...target, connectionRevision:"v2"};
+  const route = {...target, routeKey:"engineering", routeRevision:"r1", expectedRevision:0,
+    maxRequestBytes:1024, maxOutputTokens:128, maxRequestsPerMinute:100, maxConcurrentInvocations:2, maxInvocationDurationMillis:5000,
+    routingPolicy:{targets:[{...target,weight:80},{...other,weight:20}],fallbacks:[other]}};
+  const issued: string[] = [];
+  const host: import("../src/contracts").PraxisModelHost = {
+    locale:"en-US", hasCapability:()=>true,
+    request:async () => Response.json({items:[connection,{...connection,connection_revision:"v2",credential_secret_id:"secret-b"}]}),
+    issueRouteGrant:async scope => {
+      issued.push([scope.routeKey,scope.routeRevision,scope.connectionRevision,scope.secretId].join("/"));
+      return "grant-"+issued.length;
+    },
+  };
+  for (const revision of ["r1","r2"]) {
+    const grants=await issueRouteGrants(host,{...route,routeRevision:revision});
+    assert.equal(grants.length,2);
+    assert.deepEqual(issued.slice(-2),["engineering/"+revision+"/2026-12-11/secret.openai","engineering/"+revision+"/v2/secret-b"]);
+  }
+  await assert.rejects(issueRouteGrants(host,{...route,connectionRevision:"missing"}), ApiFailure);
+  assert.equal(issued.length,4);
 });

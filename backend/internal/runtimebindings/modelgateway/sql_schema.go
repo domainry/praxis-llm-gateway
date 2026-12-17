@@ -13,6 +13,7 @@ const (
 	modelProviderConnectionTable   = "model_provider_connection_revisions"
 	modelPricingRevisionTable      = "model_pricing_revisions"
 	modelRouteTable                = "model_routes"
+	modelRouteGrantTable           = "model_route_grants"
 	modelRoutePolicyTable          = "model_route_policies"
 	modelConfigurationReceiptTable = "model_configuration_receipts"
 	modelAuditEventTable           = "model_audit_events"
@@ -123,6 +124,14 @@ func ApplyMigrations(ctx context.Context, applier MigrationApplier, database *sq
 				schema.Column("revision", schema.BigInt()).NotNull(),
 				schema.Column("created_at_ms", schema.BigInt()).NotNull(),
 			).PrimaryKey("tenant_id", "pricing_revision"),
+			schema.NewTable(renderer, modelRouteGrantTable).IfNotExists().Columns(
+				schema.Column("tenant_id", schema.TextKey(200)).NotNull().ASCIIKey(),
+				schema.Column("route_key", schema.TextKey(200)).NotNull().ASCIIKey(),
+				schema.Column("route_revision", schema.TextKey(200)).NotNull().ASCIIKey(),
+				schema.Column("connection_key", schema.TextKey(200)).NotNull().ASCIIKey(),
+				schema.Column("connection_revision", schema.TextKey(200)).NotNull().ASCIIKey(),
+				schema.Column("credential_grant_id", schema.TextKey(200)).NotNull().ASCIIKey(),
+			).PrimaryKey("tenant_id", "route_key", "route_revision", "connection_key", "connection_revision").Unique("tenant_id", "credential_grant_id"),
 			schema.NewTable(renderer, modelRouteTable).IfNotExists().Columns(
 				schema.Column("tenant_id", schema.TextKey(200)).NotNull().ASCIIKey(),
 				schema.Column("route_key", schema.TextKey(200)).NotNull().ASCIIKey(),

@@ -5,7 +5,7 @@ export type PricingStatus = "published" | "retired";
 export type RouteStatus = "published" | "disabled";
 export type ModelProtocol = "openai_responses" | "openai_chat" | "anthropic_messages" | "google_generate_content";
 export type AuthScheme = "bearer" | "x_api_key" | "custom_header";
-export type RoutingStrategy = "primary" | "weighted";
+export type RoutingStrategy = "primary" | "weighted" | "low_cost" | "low_latency";
 export type OverrideScopeType = "organization" | "role" | "user";
 
 export interface RouteTargetConfig {
@@ -54,6 +54,7 @@ export interface RoutingPolicy {
 }
 
 export interface RouteProbeTargetResult {
+  selection?: string;
   role: string;
   connectionKey: string;
   connectionRevision: string;
@@ -132,7 +133,7 @@ export interface CursorPage<T> { items: T[]; nextCursor?: string }
 
 export type PublishConnectionInput = Omit<ProviderConnection, "status" | "revision">;
 export type PublishPricingInput = Omit<PricingRevision, "status" | "revision">;
-export type PublishRouteInput = Omit<ModelRoute, "status" | "revision"> & { expectedRevision: number };
+export type PublishRouteInput = Omit<ModelRoute, "status" | "revision"> & { expectedRevision: number; publisherOnly?:boolean };
 
 export class ApiFailure extends Error {
   constructor(readonly status: number, readonly code: string) {
@@ -170,7 +171,7 @@ export function listRoutes(host: PraxisModelHost, cursor?: string, signal?: Abor
   return list(host, `${basePath}/routes`, cursor, parseRoute, signal, limit);
 }
 
-export async function publishConnection(host: PraxisModelHost, input: PublishConnectionInput, signal?: AbortSignal): Promise<ProviderConnection> {
+export async function publishConnection(host: PraxisModelHost, input: PublishConnectionInput, signal?: AbortSignal, requestId?: string): Promise<ProviderConnection> {
   const value = await mutation(host, `${basePath}/connections`, {
     connection_key: input.connectionKey,
     connection_revision: input.connectionRevision,
@@ -181,7 +182,7 @@ export async function publishConnection(host: PraxisModelHost, input: PublishCon
     credential_purpose: input.credentialPurpose,
     auth_scheme: input.authScheme,
     ...(input.authHeaderName ? { auth_header_name: input.authHeaderName } : {}),
-  }, undefined, signal);
+  }, undefined, signal, false, requestId);
   const connection = parseConnection(value.body);
   if (connection.revision !== value.revision) invalidResponse();
   return connection;
@@ -200,8 +201,8 @@ export async function revokeConnection(host: PraxisModelHost, value: ProviderCon
   parseMutationStatus(result, "revoked");
 }
 
-export async function publishPricing(host: PraxisModelHost, input: PublishPricingInput, signal?: AbortSignal): Promise<PricingRevision> {
-  const value = await mutation(host, `${basePath}/pricing-revisions`, pricingWire(input), undefined, signal);
+export async function publishPricing(host: PraxisModelHost, input: PublishPricingInput, signal?: AbortSignal, requestId?:string): Promise<PricingRevision> {
+  const value = await mutation(host, `${basePath}/pricing-revisions`, pricingWire(input), undefined, signal,false,requestId);
   const pricing = parsePricing(value.body);
   if (pricing.revision !== value.revision) invalidResponse();
   return pricing;
@@ -213,9 +214,50 @@ export async function retirePricing(host: PraxisModelHost, value: PricingRevisio
   parseMutationStatus(result, "retired");
 }
 
-export async function publishRoute(host: PraxisModelHost, input: PublishRouteInput, signal?: AbortSignal): Promise<ModelRoute> {
+export async function issueRouteGrants(host: PraxisModelHost, input: PublishRouteInput, signal?: AbortSignal, requestId?:string) {
+  if (!host.issueRouteGrant) throw new ApiFailure(403, "forbidden");
+  const policy = input.routingPolicy;
+  const targets = [input, ...(policy?.targets ?? []), ...(policy?.fallbacks ?? []), ...(policy?.overrides ?? [])];
+  const required = new Set<string>();
+  const key = (item: Pick<ProviderConnection, "connectionKey" | "connectionRevision">) =>
+    item.connectionKey + "\0" + item.connectionRevision;
+  for (const target of targets) {
+    if (!validIdentifier(target.connectionKey) || !validIdentifier(target.connectionRevision) || !validModel(target.upstreamModel)) {
+      throw new ApiFailure(400, "invalid_request");
+    }
+    required.add(key(target));
+  }
+  const selected: ProviderConnection[] = [];
+  const seen = new Set<string>();
+  let cursor: string | undefined;
+  do {
+    const page = await listConnections(host, cursor, signal, 100);
+    for (const connection of page.items) {
+      if (connection.status === "active" && required.delete(key(connection))) selected.push(connection);
+    }
+    cursor = page.nextCursor;
+    if (cursor && seen.has(cursor)) invalidResponse();
+    if (cursor) seen.add(cursor);
+  } while (cursor && required.size);
+  if (required.size) throw new ApiFailure(409, "connection_unavailable");
+  const grants = [];
+  for (const {connectionKey, connectionRevision, credentialSecretId} of selected) {
+    signal?.throwIfAborted();
+    const grantId = await host.issueRouteGrant({
+      requestId:requestId && "grant-"+requestId+"-"+grants.length,secretId: credentialSecretId, routeKey: input.routeKey, routeRevision: input.routeRevision, connectionKey, connectionRevision,
+    });
+    if (!validIdentifier(grantId)) invalidResponse();
+    grants.push({ connection_key: connectionKey, connection_revision: connectionRevision, grant_id: grantId });
+  }
+  return grants;
+}
+
+export async function publishRoute(host: PraxisModelHost, input: PublishRouteInput, signal?: AbortSignal, requestId?:string): Promise<ModelRoute> {
   const wirePolicy = input.routingPolicy ? routingPolicyWire(input.routingPolicy, input.protocol) : undefined;
+  const grants = await issueRouteGrants(host, input, signal,requestId);
   const result = await mutation(host, `${basePath}/routes`, {
+    grants,
+    ...(input.publisherOnly?{publisher_only:true}:{}),
     route_key: input.routeKey,
     route_revision: input.routeRevision,
     connection_key: input.connectionKey,
@@ -229,7 +271,7 @@ export async function publishRoute(host: PraxisModelHost, input: PublishRouteInp
     max_concurrent_invocations: input.maxConcurrentInvocations,
     max_invocation_duration_ms: input.maxInvocationDurationMillis,
     ...(wirePolicy ? { routing_policy: wirePolicy } : {}),
-  }, input.expectedRevision, signal, true);
+  }, input.expectedRevision, signal, true,requestId);
   const route = parseRoute(result.body);
   if (route.revision !== result.revision) invalidResponse();
   return route;
@@ -257,6 +299,7 @@ export async function probeRoute(host: PraxisModelHost, routeKey: string, signal
         upstreamModel: String(entry.upstream_model ?? ""),
         reachable: Boolean(entry.reachable),
         httpStatus: typeof entry.http_status === "number" ? entry.http_status : 0,
+        selection: explainSelection(entry.selection),
         latencyMs: typeof entry.latency_ms === "number" ? entry.latency_ms : 0,
         ...(typeof entry.error_class === "string" && entry.error_class ? { errorClass: entry.error_class } : {}),
       };
@@ -305,6 +348,7 @@ async function mutation(
   expectedRevision: number | undefined,
   signal?: AbortSignal,
   allowZero = false,
+  requestId?: string,
 ): Promise<{ body: unknown; revision: number }> {
   if (expectedRevision !== undefined && !(allowZero ? nonNegativeInteger(expectedRevision) : positiveInteger(expectedRevision))) {
     throw new ApiFailure(400, "invalid_request");
@@ -312,7 +356,7 @@ async function mutation(
   const response = await request(host, path, {
     method: "POST",
     headers: {
-      "Idempotency-Key": crypto.randomUUID(),
+      "Idempotency-Key": requestId ?? crypto.randomUUID(),
       ...(body === undefined ? {} : { "Content-Type": "application/json" }),
       ...(expectedRevision === undefined ? {} : { "If-Match": `"${expectedRevision}"` }),
     },
@@ -324,6 +368,7 @@ async function mutation(
 
 function request(host: PraxisModelHost, path: string, init: RequestInit): Promise<Response> {
   return host.request({
+    ...(path===basePath+"/connections/discover"?{errorPresentation:"inline" as const}:{}),
     audience: modelAudience,
     path,
     init: { ...init, credentials: "omit", headers: { Accept: "application/json", ...(init.headers ?? {}) } },
@@ -428,7 +473,7 @@ export function parseRoute(value: unknown): ModelRoute {
 function parseRoutingPolicy(value: unknown): RoutingPolicy | undefined {
   if (!record(value)) return undefined;
   const policy: RoutingPolicy = {};
-  if (value.strategy === "primary" || value.strategy === "weighted") policy.strategy = value.strategy;
+  if (value.strategy === "primary" || value.strategy === "weighted" || value.strategy==="low_cost" || value.strategy==="low_latency") policy.strategy = value.strategy;
   if (Array.isArray(value.targets) && value.targets.length > 0) {
     policy.targets = value.targets.filter(record).map((t) => ({
       connectionKey: String(t.connection_key ?? ""),
@@ -600,6 +645,7 @@ export function validPricingIdentifier(value: unknown): value is string { return
 export function validHeaderName(value: unknown): value is string {
   return typeof value === "string" && headerNamePattern.test(value) && !forbiddenAuthenticationHeaders.has(value.toLowerCase());
 }
+export function validModel(value: string): boolean { return /^[A-Za-z0-9][A-Za-z0-9._:/@+\-]{0,255}$/.test(value); }
 export function validHTTPSURL(value: unknown): value is string {
   if (typeof value !== "string" || value.length > 2048) return false;
   try {
@@ -627,3 +673,45 @@ function exactKeys(value: Record<string, unknown>, expected: string[]): boolean 
   return actual.length === sorted.length && actual.every((key, index) => key === sorted[index]);
 }
 function invalidResponse(): never { throw new ApiFailure(502, "invalid_response"); }
+
+export async function discoverModels(host: PraxisModelHost, fields: PublishConnectionInput, key: string | undefined, signal: AbortSignal, cursor?: string) {
+  const response = await request(host, basePath + "/connections/discover", {
+    method: "POST", signal,
+    headers: {"Idempotency-Key": crypto.randomUUID(), "Content-Type": "application/json"},
+    body: JSON.stringify(key===undefined ? {connection_key:fields.connectionKey,connection_revision:fields.connectionRevision,cursor} : {
+      provider: fields.provider, upstream: fields.upstream.trim(), api_key: key, cursor,
+      auth_scheme: fields.authScheme, auth_header_name: fields.authScheme === "custom_header" ? fields.authHeaderName : undefined,
+    }),
+  });
+  if (!response.ok) throw new ApiFailure(response.status, "discovery_failed");
+  const body: unknown = await response.json();
+  if (!record(body) || !Array.isArray(body.models) || body.models.some(m => typeof m !== "string" || !m) ||
+      (body.next !== undefined && (typeof body.next !== "string" || body.next === cursor))) invalidResponse();
+  return {models: body.models as string[], next: body.next as string | undefined};
+}
+
+export async function discoveryDigest(fields:PublishConnectionInput){
+  const text=["model_discovery",fields.connectionKey,fields.connectionRevision,fields.provider,fields.upstream.trim(),fields.authScheme,fields.authScheme==="custom_header"?fields.authHeaderName:""].join("\0");
+  const hash=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(text));
+  return "sha256:"+Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,"0")).join("");
+}
+
+export async function runPlayground(host:PraxisModelHost,route:ModelRoute,workspaceId:string,runtimeId:string,prompt:string,signal:AbortSignal){
+  const response=await request(host,basePath+"/routes/"+encodeURIComponent(route.routeKey)+"/playground",{
+    method:"POST",signal,headers:{"Content-Type":"application/json","Idempotency-Key":crypto.randomUUID()},
+    body:JSON.stringify({protocol:route.protocol,route_revision:route.routeRevision,workspace_id:workspaceId,runtime_id:runtimeId,prompt,max_output_tokens:Math.min(512,route.maxOutputTokens)})
+  });
+  const result=await responseJSON(response);
+  if(!record(result)||!validIdentifier(result.request_id)||typeof result.reply!=="string"||!result.reply.trim()||
+    !nonNegativeInteger(result.elapsed_ms)||!nonNegativeInteger(result.input_tokens)||!nonNegativeInteger(result.output_tokens)||
+    !nonNegativeInteger(result.cache_read_tokens)||!nonNegativeInteger(result.cache_write_tokens))invalidResponse();
+  return {id:result.request_id,reply:result.reply,ms:result.elapsed_ms,input:result.input_tokens,output:result.output_tokens,read:result.cache_read_tokens,write:result.cache_write_tokens};
+}
+
+function explainSelection(item: unknown) {
+  if (!record(item)) return undefined;
+  const rank=item.excluded?"暂时排除":`顺序 ${item.rank}`;
+  const cost=item.incomparable?"价格不可比较，按配置顺序":`等量输入输出 ${item.cost} ${item.currency}`;
+  const delay=typeof item.mean_ms==="number" && item.samples!==item.failures?`均耗时 ${Math.round(item.mean_ms)} ms`:"暂无成功样本";
+  return `${rank} · ${cost} · ${delay} · 失败 ${item.failures}/${item.samples}`;
+}

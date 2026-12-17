@@ -34,8 +34,9 @@ var (
 type PrincipalType string
 
 const (
-	PrincipalHuman   PrincipalType = "human"
-	PrincipalRuntime PrincipalType = "runtime"
+	PrincipalPlayground PrincipalType = "playground"
+	PrincipalHuman      PrincipalType = "human"
+	PrincipalRuntime    PrincipalType = "runtime"
 )
 
 type RuntimePrincipal struct {
@@ -62,7 +63,7 @@ func (principal RuntimePrincipal) hasValidIdentity() bool {
 }
 
 func (principal RuntimePrincipal) hasRuntimeAuthorization() bool {
-	return principal.Type == PrincipalRuntime &&
+	return (principal.Type == PrincipalRuntime || (principal.Type == PrincipalPlayground && principal.Allows(CapabilityRouteManage))) &&
 		ValidConfigurationIdentifier(principal.AuthorizationRevision) &&
 		principal.Allows(CapabilityInvoke)
 }
@@ -227,6 +228,7 @@ func (facts RequestFacts) MatchesRoute(route RouteDecision) bool {
 type ContextSource string
 
 const (
+	ContextPlayground    ContextSource = "playground"
 	ContextToolResult    ContextSource = "tool_result"
 	ContextWeb           ContextSource = "web"
 	ContextKnowledgeBase ContextSource = "knowledge_base"
@@ -244,7 +246,7 @@ type ContextCandidate struct {
 
 func (candidate ContextCandidate) hasSupportedMetadata() bool {
 	return ValidConfigurationIdentifier(candidate.ContextID) &&
-		candidate.Source == ContextToolResult &&
+		(candidate.Source == ContextToolResult || candidate.Source == ContextPlayground) &&
 		candidate.MediaType == "text/plain"
 }
 
@@ -261,7 +263,13 @@ func (candidate ContextCandidate) Validate() error {
 	return nil
 }
 
+type PlaygroundActor struct {
+	UserID         string `json:"user_id"`
+	OrganizationID string `json:"organization_id,omitempty"`
+	RoleKey        string `json:"role_key,omitempty"`
+}
 type ContextAdmissionRequest struct {
+	Actor         *PlaygroundActor
 	TenantID      string
 	RuntimeID     string
 	WorkspaceID   string
@@ -276,6 +284,9 @@ func (request ContextAdmissionRequest) Validate() error {
 		if !ValidConfigurationIdentifier(value) {
 			return ErrInvalidRequest
 		}
+	}
+	if (request.Candidate.Source == ContextPlayground) != (request.Actor != nil) || request.Actor != nil && !ValidConfigurationIdentifier(request.Actor.UserID) {
+		return ErrInvalidRequest
 	}
 	return request.Candidate.Validate()
 }
@@ -710,7 +721,7 @@ type SecretUseRequest struct {
 
 func (request SecretUseRequest) Validate() error {
 	for _, value := range []string{
-		request.TenantID, request.UserID, request.RuntimeID, request.WorkspaceID,
+		request.TenantID, request.UserID,
 		request.SecretID, request.GrantID, request.RouteKey,
 		request.RouteRevision, request.ConnectionKey, request.ConnectionRevision,
 	} {
@@ -718,7 +729,10 @@ func (request SecretUseRequest) Validate() error {
 			return ErrCredentialUnavailable
 		}
 	}
-	if request.Purpose != "native_model_provider" {
+	if request.Purpose == "model_discovery" && request.WorkspaceID == "" && request.RuntimeID == "" && request.RouteKey == request.ConnectionKey && request.RouteRevision == request.ConnectionRevision && strings.HasPrefix(request.ConnectionRevision, "sha256:") && len(request.ConnectionRevision) == 71 {
+		return nil
+	}
+	if request.Purpose != "native_model_provider" || !ValidConfigurationIdentifier(request.RuntimeID) || !ValidConfigurationIdentifier(request.WorkspaceID) {
 		return ErrCredentialUnavailable
 	}
 	return nil

@@ -35,10 +35,11 @@ type systemClock struct{}
 func (systemClock) Now() time.Time { return time.Now().UTC() }
 
 type managementOperations struct {
-	writer configurationWriter
-	reader configurationReader
-	prober upstreamProber
-	clock  timeSource
+	history *handlers.RouteHistory
+	writer  configurationWriter
+	reader  configurationReader
+	prober  upstreamProber
+	clock   timeSource
 }
 
 func (operations managementOperations) ListCatalog(
@@ -154,7 +155,7 @@ func (operations managementOperations) PublishRoute(
 		MaxOutputTokens: command.MaxOutputTokens, MaxRequestsPerMinute: command.MaxRequestsPerMinute,
 		MaxConcurrentInvocations:    command.MaxConcurrentInvocations,
 		MaxInvocationDurationMillis: command.MaxInvocationDurationMillis,
-		RoutingPolicy:               command.RoutingPolicy,
+		Grants:                      command.Grants, RoutingPolicy: command.RoutingPolicy,
 	})
 }
 
@@ -174,7 +175,7 @@ func (operations managementOperations) ProbeRoute(
 	principal domain.ManagementPrincipal,
 	routeKey string,
 ) (domain.RouteProbeResult, error) {
-	return handlers.ProbeRoute(ctx, probeRouteCapabilitiesAdapter{reader: operations.reader, prober: operations.prober, clock: operations.clock}, principal, routeKey)
+	return handlers.ProbeRoute(ctx, probeRouteCapabilitiesAdapter{history: operations.history, reader: operations.reader, prober: operations.prober, clock: operations.clock}, principal, routeKey)
 }
 
 func (operations managementOperations) PublishConnectionRevision(
@@ -258,9 +259,10 @@ func (adapter disableRouteCapabilitiesAdapter) Now() time.Time {
 }
 
 type probeRouteCapabilitiesAdapter struct {
-	reader configurationReader
-	prober upstreamProber
-	clock  timeSource
+	history *handlers.RouteHistory
+	reader  configurationReader
+	prober  upstreamProber
+	clock   timeSource
 }
 
 func (adapter probeRouteCapabilitiesAdapter) LoadRouteForProbe(ctx context.Context, tenantID, routeKey string) (domain.RouteDecision, error) {
@@ -301,6 +303,7 @@ func httpRouteCursor(cursor *handlers.RouteCursor) *modelgatewayhttp.RouteCursor
 }
 
 type invocationOperations struct {
+	history    *handlers.RouteHistory
 	workspaces workspaceAuthorizer
 	routes     routeResolver
 	meter      requestMeter
@@ -361,7 +364,7 @@ func (operations invocationOperations) Invoke(
 	ctx context.Context,
 	input modelgatewayhttp.InvokeInput,
 ) (domain.ProviderResult, error) {
-	return handlers.Invoke(ctx, operations, handlers.InvokeInput{
+	return handlers.Invoke(ctx, operations, handlers.InvokeInput{PlaygroundPrompt: input.PlaygroundPrompt,
 		Principal: input.Principal, RequestID: input.RequestID, WorkspaceID: input.WorkspaceID,
 		RouteKey: input.RouteKey, RouteRevision: input.RouteRevision, Protocol: input.Protocol,
 		Method: input.Method, ProviderPath: input.ProviderPath, RawQuery: input.RawQuery,
@@ -424,3 +427,5 @@ func (operations invocationOperations) Forward(ctx context.Context, request doma
 func (operations invocationOperations) Now() time.Time {
 	return operations.clock.Now()
 }
+func (a invocationOperations) RoutingHistory() *handlers.RouteHistory          { return a.history }
+func (a probeRouteCapabilitiesAdapter) RoutingHistory() *handlers.RouteHistory { return a.history }
