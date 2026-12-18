@@ -12,6 +12,7 @@ import (
 	"github.com/domainry/domainry-monitoring-sdk/contract"
 	"github.com/domainry/domainry-monitoring-sdk/modulehost"
 	"github.com/domainry/domainry-monitoring-sdk/openmetrics"
+	"github.com/domainry/praxis-llm-gateway/internal/observability"
 	"github.com/domainry/praxis-identity-sdk/serviceidentity"
 )
 
@@ -38,6 +39,7 @@ type MonitoringSource interface {
 }
 
 type Routes struct {
+	probes   DependencyProbes
 	verifier ServicePrincipalVerifier
 	source   MonitoringSource
 	recorder DependencySnapshotSource
@@ -151,6 +153,7 @@ func (routes *Routes) metrics(response http.ResponseWriter, request *http.Reques
 		writeError(response, http.StatusServiceUnavailable, "monitoring.metrics_unavailable")
 		return
 	}
+	observability.WriteOTLPMetrics(&output, "praxis-llm-gateway")
 	response.Header().Set("Content-Type", "application/openmetrics-text; version=1.0.0; charset=utf-8")
 	response.WriteHeader(http.StatusOK)
 	_, _ = response.Write(output.Bytes())
@@ -163,6 +166,7 @@ func (routes *Routes) tenantHost(tenantID string) (modulehost.Host, error) {
 		return nil, err
 	}
 	provider.SetCircuitSource(routes.circuits)
+	provider.probes = routes.probes
 	return ownerHost{provider: provider}, nil
 }
 
@@ -172,6 +176,7 @@ func (routes *Routes) installationHost() (modulehost.Host, error) {
 		return nil, err
 	}
 	provider.SetCircuitSource(routes.circuits)
+	provider.probes = routes.probes
 	return ownerHost{provider: provider}, nil
 }
 
@@ -220,3 +225,5 @@ func exactAccept(request *http.Request, expected string) bool {
 	values := request.Header.Values("Accept")
 	return len(values) == 1 && strings.EqualFold(strings.TrimSpace(values[0]), expected)
 }
+
+func (routes *Routes) SetDependencyProbes(probes DependencyProbes) { routes.probes = probes }

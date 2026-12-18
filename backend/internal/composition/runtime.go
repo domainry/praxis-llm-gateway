@@ -28,6 +28,7 @@ import (
 	modelgatewayhttp "github.com/domainry/praxis-llm-gateway/internal/httpapi/modelgateway"
 	"github.com/domainry/praxis-llm-gateway/internal/httpapi/systemhealth"
 	"github.com/domainry/praxis-llm-gateway/internal/httpapi/tracecontext"
+	"github.com/domainry/praxis-llm-gateway/internal/observability"
 	monitoringruntime "github.com/domainry/praxis-llm-gateway/internal/runtimebindings/gatewaymonitoring"
 	modelgatewayruntime "github.com/domainry/praxis-llm-gateway/internal/runtimebindings/modelgateway"
 )
@@ -220,6 +221,7 @@ func Run(options Options) error {
 	}
 	history := &handlers.RouteHistory{}
 	monitoring.SetCircuitSource(history)
+	monitoring.SetDependencyProbes(monitoringhttp.DependencyProbes{Secret: secretClient.ProbeReady, Usage: usageClient.ProbeReady})
 	invocations := invocationOperations{history: history,
 		workspaces: workspaceClient, routes: routes, meter: modelgatewayruntime.Meter{}, contexts: contextClient,
 		usage: observedUsage, ledger: ledger, limiter: limiter, secrets: observedSecret, transport: transport, clock: clock,
@@ -297,7 +299,7 @@ func Run(options Options) error {
 func newStandaloneHTTPServer(addr string, router http.Handler) *http.Server {
 	return &http.Server{
 		Addr:              addr,
-		Handler:           tracecontext.WithTraceparentMiddleware(router),
+		Handler:           observability.WrapHTTP("praxis-llm-gateway", tracecontext.WithTraceparentMiddleware(router)),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		IdleTimeout:       60 * time.Second,

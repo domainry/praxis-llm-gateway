@@ -7,6 +7,7 @@ import (
 
 	"github.com/domainry/domainry-foundation/requestcontext"
 	"github.com/domainry/domainry-foundation/telemetry"
+	"github.com/domainry/praxis-llm-gateway/internal/observability"
 )
 
 const gatewayHTTPTracerName = "github.com/domainry/praxis-llm-gateway/http"
@@ -26,6 +27,16 @@ func WithTraceparentMiddleware(next http.Handler) http.Handler {
 				inbound["Baggage"] = append([]string(nil), baggage...)
 			}
 			ctx = telemetry.ExtractHTTPContext(ctx, inbound)
+		}
+		if _, wrapped := observability.HTTPTraceFromContext(ctx); wrapped {
+			traceID := requestcontext.TraceID(ctx)
+			if traceID == "" {
+				traceID = newNonZeroTraceID()
+			}
+			ctx = requestcontext.WithRequestID(ctx, traceID)
+			response.Header().Set(telemetry.RequestIDHeader, traceID)
+			next.ServeHTTP(response, request.WithContext(ctx))
+			return
 		}
 		ctx, span := telemetry.StartHTTPServerSpan(ctx, nil, gatewayHTTPTracerName, "HTTP "+request.Method, request.Method)
 		defer span.End()
