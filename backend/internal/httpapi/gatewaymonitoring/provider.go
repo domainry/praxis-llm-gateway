@@ -48,6 +48,7 @@ type CircuitSnapshotSource interface {
 }
 
 type Provider struct {
+	probes           DependencyProbes
 	readFacts        readFacts
 	readDependencies readDependencies
 	circuits         CircuitSnapshotSource
@@ -118,8 +119,8 @@ func (provider *Provider) Observe(ctx context.Context) (contract.OwnerObservatio
 		Dependencies: []contract.DependencyObservation{
 			providerDependency(facts.ActiveRoutes, facts.ProviderAttempts, now),
 			circuitDependency(provider.circuits, now),
-			observedDependency("llm_gateway.secret", "secret_service", dependencies.Secret, now),
-			observedDependency("llm_gateway.usage", "usage_service", dependencies.Usage, now),
+			probeIfIdle(ctx, observedDependency("llm_gateway.secret", "secret_service", dependencies.Secret, now), provider.probes.Secret, now),
+			probeIfIdle(ctx, observedDependency("llm_gateway.usage", "usage_service", dependencies.Usage, now), provider.probes.Usage, now),
 		},
 		SLOInputs: []contract.SLOInput{
 			slo("llm_gateway.model_call", facts.ModelCalls, now),
@@ -288,4 +289,23 @@ func ownerStatus(observation contract.OwnerObservation) contract.OwnerStatus {
 		}
 	}
 	return status
+}
+
+type DependencyProbes struct {
+	Secret, Usage func(context.Context) bool
+}
+
+func probeIfIdle(ctx context.Context, value contract.DependencyObservation, probe func(context.Context) bool, now time.Time) contract.DependencyObservation {
+	if value.State != contract.DependencyUnknown || probe == nil {
+		return value
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	ok := probe(ctx)
+	value.Meta = contract.AvailableMeta(now, "gateway_readiness_probe", "availability", 0)
+	value.State = contract.DependencyUnavailable
+	if ok {
+		value.State = contract.DependencyAvailable
+	}
+	return value
 }

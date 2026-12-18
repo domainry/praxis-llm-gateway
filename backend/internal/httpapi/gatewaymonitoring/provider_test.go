@@ -107,3 +107,22 @@ func TestInstallationProviderAggregatesDependencyBucketsWithoutIdentifiers(t *te
 		}
 	}
 }
+
+func TestIdleDependencyProbePreservesFailure(t *testing.T) {
+	for _, ok := range []bool{false, true} {
+		probe := func(context.Context) bool { return ok }
+		value := observedDependency("llm_gateway.usage", "usage_service", monitoringdomain.OutcomeFacts{}, providerTestNow)
+		got := probeIfIdle(t.Context(), value, probe, providerTestNow)
+		want := contract.DependencyUnavailable
+		if ok {
+			want = contract.DependencyAvailable
+		}
+		if got.State != want {
+			t.Fatal(got)
+		}
+		value = observedDependency("llm_gateway.usage", "usage_service", monitoringdomain.OutcomeFacts{Total: 1, Bad: 1}, providerTestNow)
+		if probeIfIdle(t.Context(), value, probe, providerTestNow).State != contract.DependencyUnavailable {
+			t.Fatal("masked failed request")
+		}
+	}
+}
